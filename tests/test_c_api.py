@@ -99,6 +99,17 @@ def lib():
     ]
     handle.mr_pipeline_info.restype = ctypes.c_int
 
+    handle.mr_buffer_alloc.argtypes = [
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_char_p),
+    ]
+    handle.mr_buffer_alloc.restype = ctypes.c_int
+    handle.mr_buffer_contents.argtypes = [ctypes.c_void_p]
+    handle.mr_buffer_contents.restype = ctypes.c_void_p
+    handle.mr_buffer_size.argtypes = [ctypes.c_void_p]
+    handle.mr_buffer_size.restype = ctypes.c_size_t
+
     handle.mr_wrap_buffer.argtypes = [
         ctypes.c_void_p,
         ctypes.c_size_t,
@@ -215,7 +226,7 @@ def test_device_info_matches_the_python_binding(lib):
     assert lib.mr_device_info(ctypes.byref(info), ctypes.byref(err)) == MR_OK, err.value
 
     expected = mr.device_info()
-    for name, _ in MRDeviceInfo._fields_:
+    for name, *_ in MRDeviceInfo._fields_:
         key = "unified_memory" if name == "has_unified_memory" else name
         assert getattr(info, name) == expected[key], name
 
@@ -692,3 +703,249 @@ def test_batch_add_encodes_many_launches_into_one_command_buffer(lib):
     assert err.value is not None
     assert b"batch is null" in err.value
     lib.mr_free_error_message(err)
+
+
+def test_owned_buffer_reuse(lib):
+    status, library, _ = _compile(lib, _ADD_ONE_SOURCE)
+    assert status == MR_OK
+    buffer = ctypes.c_void_p()
+    pipeline = ctypes.c_void_p()
+    try:
+        status, pipeline, _ = _get_pipeline(lib, library, b"add_one")
+        assert status == MR_OK
+        assert lib.mr_buffer_alloc(64, ctypes.byref(buffer), None) == MR_OK
+        assert lib.mr_buffer_size(buffer) == 64
+        data = (ctypes.c_float * 16).from_address(lib.mr_buffer_contents(buffer))
+        data[:] = range(16)
+        for _ in range(2):
+            assert _dispatch_add_one(lib, pipeline, buffer, 16)[0] == MR_OK
+        assert data[:] == list(range(2, 18))
+    finally:
+        lib.mr_release_buffer(buffer)
+        lib.mr_release_pipeline(pipeline)
+        lib.mr_release_library(library)
+
+
+def test_owned_buffer_empty_and_null(lib):
+    assert lib.mr_buffer_alloc(1, None, None) == MR_ERROR_INVALID_ARGUMENT
+    assert lib.mr_buffer_contents(None) is None
+    assert lib.mr_buffer_size(None) == 0
+    buffer = ctypes.c_void_p()
+    assert lib.mr_buffer_alloc(0, ctypes.byref(buffer), None) == MR_OK
+    try:
+        assert lib.mr_buffer_size(buffer) == 0
+    finally:
+        lib.mr_release_buffer(buffer)
+
+
+class MRBindings(ctypes.Structure):
+    _fields_ = [*MRLaunchDesc._fields_[1:5], MRLaunchDesc._fields_[6]]
+
+
+def test_plan_validates_before_encoding_and_rebinds(lib):
+    ptr = ctypes.c_void_p
+    size = ctypes.c_size_t
+    lib.mr_plan_create.argtypes = [
+        ctypes.POINTER(MRLaunchDesc),
+        size,
+        ctypes.POINTER(ptr),
+        ptr,
+    ]
+    lib.mr_batch_add_plan.argtypes = [ptr, ptr, ctypes.POINTER(MRBindings), size, ptr]
+    lib.mr_release_plan.argtypes = [ptr]
+    source = b"""
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void add(device float* y [[buffer(0)]], constant float& x [[buffer(1)]]) {
+        y[0] += x;
+    }
+    """
+    status, library, _ = _compile(lib, source)
+    assert status == MR_OK
+    status, pipeline, _ = _get_pipeline(lib, library, b"add")
+    assert status == MR_OK
+    plan, batch, buf = ptr(), ptr(), ptr()
+    try:
+        assert lib.mr_buffer_alloc(32, ctypes.byref(buf), None) == MR_OK
+        data = (ctypes.c_float * 8).from_address(lib.mr_buffer_contents(buf))
+        data[:] = [0] * 8
+        value = ctypes.c_float(2)
+        buffers = (ptr * 1)(buf)
+        offsets = (size * 1)(0)
+        scalars = (ptr * 1)(ctypes.addressof(value))
+        desc = MRLaunchDesc(pipeline, buffers, offsets, 1, scalars, (size * 1)(4), 1)
+        desc.grid_x = desc.grid_y = desc.grid_z = 1
+        seq = (MRLaunchDesc * 2)(desc, desc)
+        assert lib.mr_plan_create(seq, 2, ctypes.byref(plan), None) == MR_OK
+        lib.mr_release_pipeline(pipeline)
+        pipeline = ptr()
+        args = (MRBindings * 2)(
+            MRBindings(buffers, offsets, 1, scalars, 1),
+            MRBindings(buffers, (size * 1)(32), 1, scalars, 1),
+        )
+        assert lib.mr_batch_create(ctypes.byref(batch), None) == MR_OK
+        assert (
+            lib.mr_batch_add_plan(batch, plan, args, 2, None)
+            == MR_ERROR_INVALID_ARGUMENT
+        )
+        args[1].buffer_offsets[0] = 16
+        assert lib.mr_batch_add_plan(batch, plan, args, 2, None) == MR_OK
+        value.value = 3
+        offsets[0] = 16
+        assert lib.mr_batch_add_plan(batch, plan, args, 2, None) == MR_OK
+        assert lib.mr_batch_wait(batch, None) == MR_OK
+        assert lib.mr_batch_add_plan(batch, plan, args, 2, None) != MR_OK
+        assert data[:] == [2, 0, 0, 0, 8, 0, 0, 0]
+    finally:
+        lib.mr_release_batch(batch)
+        lib.mr_release_plan(plan)
+        lib.mr_release_buffer(buf)
+        lib.mr_release_pipeline(pipeline)
+        lib.mr_release_library(library)
+
+
+def test_pool_arena_and_completion(lib):
+    ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.mr_pool_create.argtypes = [size, ptr, ptr]
+    lib.mr_pool_acquire.argtypes = [ptr, size, ptr, ptr]
+    lib.mr_release_pool.argtypes = [ptr]
+    lib.mr_pool_stats.argtypes = [ptr, ptr, ptr]
+    lib.mr_arena_reserve.argtypes = [ptr, size, size, ptr, ptr, ptr]
+    lib.mr_batch_recycle.argtypes = [ptr, ptr, ptr]
+    pool, batch, buf = ptr(), ptr(), ptr()
+    stats = (size * 5)()
+    assert lib.mr_pool_create(512, ctypes.byref(pool), None) == 0
+    assert lib.mr_pool_acquire(pool, 400, ctypes.byref(buf), None) == 0
+    pos, off = size(3), size()
+    assert (
+        lib.mr_arena_reserve(buf, 32, 16, ctypes.byref(pos), ctypes.byref(off), None)
+        == 0
+    )
+    assert (pos.value, off.value) == (48, 16)
+    assert (
+        lib.mr_arena_reserve(buf, 353, 16, ctypes.byref(pos), ctypes.byref(off), None)
+        == 5
+    )
+    assert pos.value == 48
+    assert lib.mr_batch_create(ctypes.byref(batch), None) == 0
+    assert lib.mr_batch_recycle(batch, buf, None) == 0
+    assert lib.mr_pool_stats(pool, stats, None) == 0
+    assert stats[:] == [1, 0, 512, 512, 0]
+    assert lib.mr_batch_wait(batch, None) == 0
+    lib.mr_release_batch(batch)
+    assert lib.mr_pool_acquire(pool, 300, ctypes.byref(buf), None) == 0
+    assert lib.mr_buffer_size(buf) == 300
+    lib.mr_release_buffer(buf)
+    assert lib.mr_pool_acquire(pool, 128, ctypes.byref(buf), None) == 0
+    lib.mr_release_buffer(buf)
+    assert lib.mr_pool_stats(pool, stats, None) == 0
+    assert stats[:] == [2, 1, 0, 512, 256]
+    lib.mr_release_pool(pool)
+
+
+def test_shared_compilation_cache(lib):
+    from concurrent.futures import ThreadPoolExecutor
+
+    class Stats(ctypes.Structure):
+        _fields_ = [(k, ctypes.c_size_t) for k in ("hits", "builds", "joined")] + [
+            ("seconds", ctypes.c_double)
+        ]
+
+    lib.mr_cache_stats.argtypes = [ctypes.c_void_p] * 3
+    mr.clear_library_cache()
+    before = Stats()
+    assert lib.mr_cache_stats(None, ctypes.byref(before), None) == 0
+
+    def build(_):
+        status, library, _ = _compile(lib, _ADD_ONE_SOURCE)
+        assert status == 0
+        status, pipeline, _ = _get_pipeline(lib, library, b"add_one")
+        assert status == 0
+        lib.mr_release_pipeline(pipeline)
+        return library
+
+    with ThreadPoolExecutor(8) as executor:
+        handles = list(executor.map(build, range(16)))
+    try:
+        stats = Stats()
+        assert lib.mr_cache_stats(None, ctypes.byref(stats), None) == 0
+        assert stats.builds == before.builds + 1
+        assert lib.mr_cache_stats(handles[0], ctypes.byref(stats), None) == 0
+        assert stats.builds == 1
+        assert stats.hits + stats.joined == 15
+    finally:
+        for handle in handles:
+            lib.mr_release_library(handle)
+
+
+def test_batch_completion_after_release(lib):
+    ptr = ctypes.c_void_p
+    cb = ctypes.CFUNCTYPE(None, ctypes.c_int, ptr)
+    lib.mr_batch_on_complete.argtypes = [ptr, cb, ptr, ptr]
+    lib.mr_batch_poll.argtypes = [ptr, ptr, ptr]
+    batch, done = ptr(), ctypes.c_int(-1)
+    event = threading.Event()
+    results = []
+
+    @cb
+    def callback(status, ctx):
+        results.append((status, ctx))
+        event.set()
+
+    assert lib.mr_batch_create(ctypes.byref(batch), None) == 0
+    assert lib.mr_batch_poll(batch, ctypes.byref(done), None) == 0 and not done.value
+    assert lib.mr_batch_on_complete(batch, callback, 17, None) == 0
+    assert lib.mr_batch_commit(batch, None) == 0
+    lib.mr_release_batch(batch)
+    assert event.wait(5)
+    assert results == [(0, 17)]
+
+
+def test_poll_after_completion_and_rejected_recycle(lib):
+    ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.mr_pool_create.argtypes = [size, ptr, ptr]
+    lib.mr_pool_acquire.argtypes = [ptr, size, ptr, ptr]
+    lib.mr_release_pool.argtypes = [ptr]
+    lib.mr_batch_recycle.argtypes = [ptr, ptr, ptr]
+    lib.mr_batch_poll.argtypes = [ptr, ptr, ptr]
+    batch, buf, pool, done = ptr(), ptr(), ptr(), ctypes.c_int()
+    assert lib.mr_batch_create(ctypes.byref(batch), None) == 0
+    assert lib.mr_pool_create(512, ctypes.byref(pool), None) == 0
+    assert lib.mr_pool_acquire(pool, 300, ctypes.byref(buf), None) == 0
+    lib.mr_release_pool(pool)
+    assert lib.mr_batch_wait(batch, None) == 0
+    assert lib.mr_batch_poll(batch, ctypes.byref(done), None) == 0 and done.value == 1
+    assert lib.mr_batch_recycle(batch, buf, None) != 0
+    assert lib.mr_buffer_size(buf) == 300
+    lib.mr_release_buffer(buf)
+    lib.mr_release_batch(batch)
+
+
+def test_tune_shape_c(lib):
+    ptr = ctypes.c_void_p
+    lib.mr_tune_shape.argtypes = [ptr, ptr, ptr]
+    src = b"""
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void fill(device uint* out [[buffer(0)]], uint2 i [[thread_position_in_grid]]) {
+        out[i.y * 32 + i.x] = i.y * 32 + i.x;
+    }
+    """
+    status, library, _ = _compile(lib, src)
+    assert status == 0
+    status, pipeline, _ = _get_pipeline(lib, library, b"fill")
+    assert status == 0
+    buf = ptr()
+    try:
+        assert lib.mr_buffer_alloc(4096, ctypes.byref(buf), None) == 0
+        desc = MRLaunchDesc(pipeline, (ptr * 1)(buf), (ctypes.c_size_t * 1)(0), 1)
+        desc.grid_x, desc.grid_y, desc.grid_z = 32, 32, 1
+        shape = (ctypes.c_size_t * 3)()
+        assert lib.mr_tune_shape(ctypes.byref(desc), shape, None) == 0
+        assert min(shape) > 0 and shape[2] == 1
+        data = (ctypes.c_uint32 * 1024).from_address(lib.mr_buffer_contents(buf))
+        assert data[:] == list(range(1024))
+    finally:
+        lib.mr_release_buffer(buf)
+        lib.mr_release_pipeline(pipeline)
+        lib.mr_release_library(library)

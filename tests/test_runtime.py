@@ -1429,3 +1429,126 @@ def test_shared_batch_commit_races_encoding():
             submitter.result(timeout=20)
         batch.wait()
         np.testing.assert_array_equal(out.to_numpy(), [added])
+
+
+def test_batch_rebinds_after_scalar_and_offset_changes():
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void add(device float* y [[buffer(0)]], constant float& x [[buffer(1)]]) {
+        y[0] += x;
+    }
+    """
+    add = mr.Kernel(source, "add")
+    inc = mr.Kernel(_ADD_ONE_SOURCE, "add_one")
+    arena = mr.Buffer.zeros([8])
+    x = mr.Buffer(np.array([2], dtype=np.float32))
+    batch = mr.Batch()
+    batch.add(add, grid=1, buffers=[arena, x])
+    batch.add(add, grid=1, buffers=[arena], scalars=[np.float32(3)])
+    batch.add(add, grid=1, buffers=[(arena, 16), x])
+    batch.add(inc, grid=1, buffers=[arena])
+    batch.wait()
+    np.testing.assert_array_equal(arena.to_numpy(), [6, 0, 0, 0, 2, 0, 0, 0])
+
+
+def test_tune_threadgroup_replay_safe():
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void fill(device uint* out [[buffer(0)]], constant uint& n [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) { out[i] = i + n; }
+    """
+    kernel = mr.Kernel(source, "fill")
+    out = mr.Buffer.zeros([1024], dtype="uint32")
+    width = mr.tune_threadgroup(kernel, 1024, buffers=[out], scalars=[np.uint32(7)])
+    assert 0 < width <= min(1024, kernel.max_threads_per_threadgroup)
+    np.testing.assert_array_equal(out.to_numpy(), np.arange(1024) + 7)
+    with pytest.raises(ValueError):
+        mr.tune_threadgroup(kernel, 1024, buffers=[out])
+
+
+def test_repeated_scalar_compares_bits_and_survives_rebinding():
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void bits(device uint* out [[buffer(0)]], constant float& x [[buffer(1)]]) {
+        out[0] = as_type<uint>(x);
+    }
+    """
+    kernel = mr.Kernel(source, "bits")
+    out = mr.Buffer.zeros([20], dtype="uint32")
+    one = mr.Buffer(np.ones(1, dtype=np.float32))
+    value = np.zeros(1, dtype=np.float32)
+    batch = mr.Batch()
+    for i, x in enumerate([0.0, 0.0, -0.0, None, -0.0]):
+        dest = (out, 16 * i)
+        if x is None:
+            batch.add(kernel, 1, buffers=[dest, one])
+        else:
+            value[0] = x
+            batch.add(kernel, 1, buffers=[dest], scalars=[value])
+    batch.wait()
+    expected = np.array([0, 0, -0.0, 1, -0.0], dtype=np.float32)
+    np.testing.assert_array_equal(out.to_numpy()[::4], expected.view(np.uint32))
+
+
+def test_python_plan_replays_and_keeps_arrays_alive():
+    x = mr.Buffer(np.ones(4, dtype=np.float32))
+    y = mr.Buffer.zeros([4])
+    a = np.array([2], dtype=np.float32)
+    plan = mr.Plan()
+    plan.add(
+        mr.Kernel(_AXPY_SOURCE, "axpy"), 4, buffers=[y, x], scalars=[a, np.uint32(4)]
+    )
+    plan.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[y])
+    del x
+    batch = mr.Batch()
+    batch.add_plan(plan)
+    a[0] = 3
+    batch.add_plan(plan)
+    with pytest.raises(ValueError):
+        plan.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[y])
+    del plan
+    batch.wait()
+    np.testing.assert_array_equal(y.to_numpy(), np.full(4, 7))
+
+
+@pytest.mark.parametrize("grid", [(64, 32), (32, 16, 8)])
+def test_shape_tuning_and_disk_cache(tmp_path, grid):
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void fill(device uint* a [[buffer(0)]], uint3 i [[thread_position_in_grid]],
+                     uint3 n [[threads_per_grid]]) {
+        uint j = (i.z * n.y + i.y) * n.x + i.x;
+        a[j] = j;
+    }
+    """
+    k = mr.Kernel(source, "fill")
+    n = int(np.prod(grid))
+    out = mr.Buffer.zeros([n], dtype="uint32")
+    shape = mr.tune_cached(k, grid, [out], directory=tmp_path, key="fill-v1")
+    np.testing.assert_array_equal(out.to_numpy(), np.arange(n))
+    empty = mr.Buffer.zeros([n], dtype="uint32")
+    assert mr.tune_cached(k, grid, [empty], directory=tmp_path, key="fill-v1") == shape
+    assert not empty.to_numpy().any()
+    mr.run(k, grid, shape, [empty])
+    np.testing.assert_array_equal(empty.to_numpy(), np.arange(n))
+    next(tmp_path.glob("*.json")).write_text("[0,1,1]")
+    assert min(mr.tune_cached(k, grid, [empty], directory=tmp_path, key="fill-v1")) > 0
+
+
+def test_bulk_bindings_replace_offsets():
+    params = ", ".join(f"device float* a{i} [[buffer({i})]]" for i in range(8))
+    terms = "+".join(f"a{i}[0]" for i in range(1, 8))
+    source = f"#include <metal_stdlib>\nkernel void k({params}){{a0[0]={terms};}}"
+    kernel = mr.Kernel(source, "k")
+    groups = [[mr.Buffer(np.full(8, v, np.float32)) for _ in range(8)] for v in (1, 2)]
+    batch = mr.Batch()
+    for group in groups:
+        batch.add(kernel, 1, buffers=[(b, 16) for b in group])
+        batch.add(kernel, 1, buffers=group)
+    batch.wait()
+    for i, group in enumerate(groups, 1):
+        np.testing.assert_array_equal(group[0].to_numpy()[::4], [7 * i] * 2)

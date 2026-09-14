@@ -4,10 +4,12 @@
 #include <mach/mach_vm.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <list>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -22,19 +24,21 @@
 #include "runtime.h"
 
 struct MRLibrary {
-    Library library;
+    std::shared_ptr<Library> library;
 };
 
 struct MRPipeline {
     std::shared_ptr<ComputePipeline> pipeline;
 };
 
+struct PoolState;
 struct MRBuffer {
     Buffer buffer;
     void* external_ptr = nullptr;  // set even on the copy path, for flush_to
     size_t external_offset = 0;    // buffer.contents() + external_offset == external_ptr
     bool owns_copy = false;        // true: buffer is a private copy, flush_to must run
     size_t logical_size = 0;       // excludes the enclosing page padding
+    std::shared_ptr<PoolState> pool = {};
 };
 
 namespace {
@@ -122,9 +126,17 @@ MRStatus mr_compile_library(const char* msl_source, size_t msl_source_len, MRMat
             default:
                 throw std::invalid_argument("mr_compile_library: unknown math_mode");
         }
-        auto* lib = new MRLibrary{
-            Library(runtime().device(), std::string(msl_source, msl_source_len), options)};
+        auto* lib =
+            new MRLibrary{runtime().library_for(std::string(msl_source, msl_source_len), options)};
         *out_library = lib;
+    });
+}
+
+MRStatus mr_cache_stats(MRLibrary* library, MRCacheStats* out, char** error) {
+    return mr_guard(error, [&] {
+        if (!out) throw std::invalid_argument("mr_cache_stats: null output");
+        auto stats = library ? library->library->stats() : runtime().stats();
+        *out = {stats.hits, stats.builds, stats.joined, stats.build_seconds};
     });
 }
 
@@ -137,7 +149,7 @@ MRStatus mr_get_pipeline(MRLibrary* library, const char* function_name, MRPipeli
         if (!out_pipeline) throw std::invalid_argument("mr_get_pipeline: out_pipeline is null");
         if (!library) throw std::invalid_argument("mr_get_pipeline: library is null");
         if (!function_name) throw std::invalid_argument("mr_get_pipeline: function_name is null");
-        auto* pipeline = new MRPipeline{library->library.pipeline_for(function_name)};
+        auto* pipeline = new MRPipeline{library->library->pipeline_for(function_name)};
         *out_pipeline = pipeline;
     });
 }
@@ -169,6 +181,22 @@ MRStatus mr_pipeline_info(const MRPipeline* pipeline, MRPipelineInfo* out_info,
         };
     });
 }
+
+MRStatus mr_buffer_alloc(size_t size_bytes, MRBuffer** out_buffer, char** out_err_msg) {
+    if (out_buffer) *out_buffer = nullptr;
+    return mr_guard(out_err_msg, [&] {
+        if (!out_buffer) throw std::invalid_argument("mr_buffer_alloc: out_buffer is null");
+        *out_buffer =
+            new MRBuffer{Buffer(runtime().device(), size_bytes), nullptr, 0, false, size_bytes};
+    });
+}
+
+void* mr_buffer_contents(const MRBuffer* buffer) {
+    if (!buffer) return nullptr;
+    return static_cast<char*>(buffer->buffer.contents()) + buffer->external_offset;
+}
+
+size_t mr_buffer_size(const MRBuffer* buffer) { return buffer ? buffer->logical_size : 0; }
 
 MRStatus mr_wrap_buffer(void* ptr, size_t size_bytes, MRBuffer** out_buffer, char** out_err_msg) {
     if (out_buffer) *out_buffer = nullptr;
@@ -220,11 +248,138 @@ MRStatus mr_buffer_flush_to(MRBuffer* buffer, char** out_err_msg) {
     });
 }
 
-void mr_release_buffer(MRBuffer* buffer) { delete buffer; }
+struct PoolState {
+    std::mutex mutex;
+    size_t budget;
+    MRPoolStats stats{};
+    std::list<std::unique_ptr<MRBuffer>> idle;
+};
+
+struct MRPool {
+    std::shared_ptr<PoolState> state = std::make_shared<PoolState>();
+};
+
+MRStatus mr_pool_create(size_t budget, MRPool** out, char** error) {
+    if (out) *out = nullptr;
+    return mr_guard(error, [&] {
+        if (!out) throw std::invalid_argument("mr_pool_create: null output");
+        *out = new MRPool;
+        (*out)->state->budget = budget;
+    });
+}
+
+void mr_release_pool(MRPool* pool) { delete pool; }
+
+MRStatus mr_pool_stats(MRPool* pool, MRPoolStats* out, char** error) {
+    return mr_guard(error, [&] {
+        if (!out || !pool) throw std::invalid_argument("mr_pool_stats: null handle");
+        std::lock_guard lock(pool->state->mutex);
+        *out = pool->state->stats;
+    });
+}
+
+MRStatus mr_pool_acquire(MRPool* pool, size_t bytes, MRBuffer** out, char** error) {
+    if (out) *out = nullptr;
+    return mr_guard(error, [&] {
+        if (!out || !pool) throw std::invalid_argument("mr_pool_acquire: null handle");
+        auto& p = *pool->state;
+        size_t capacity = 256;
+        while (capacity < bytes && capacity <= SIZE_MAX / 2) capacity *= 2;
+        auto limit = runtime().max_buffer_length();
+        if (capacity > limit) capacity = std::max<size_t>(1, bytes);
+        if (capacity < bytes || capacity > limit)
+            throw std::invalid_argument("mr_pool_acquire: size exceeds device limit");
+        std::unique_lock lock(p.mutex);
+        auto it = std::find_if(p.idle.begin(), p.idle.end(),
+                               [&](const auto& b) { return b->buffer.size() == capacity; });
+        if (it != p.idle.end()) {
+            *out = it->release();
+            p.idle.erase(it);
+            p.stats.retained_bytes -= capacity;
+            ++p.stats.reuses;
+        } else {
+            lock.unlock();
+            auto fresh =
+                std::unique_ptr<MRBuffer>(new MRBuffer{Buffer(runtime().device(), capacity)});
+            lock.lock();
+            *out = fresh.release();
+            ++p.stats.allocations;
+        }
+        (*out)->logical_size = bytes;
+        (*out)->pool = pool->state;
+        p.stats.active_bytes += capacity;
+        p.stats.peak_active_bytes = std::max(p.stats.active_bytes, p.stats.peak_active_bytes);
+    });
+}
+
+void mr_release_buffer(MRBuffer* buffer) {
+    std::unique_ptr<MRBuffer> owned(buffer);
+    if (!buffer || !buffer->pool) return;
+    auto p = std::move(buffer->pool);
+    std::lock_guard lock(p->mutex);
+    size_t capacity = buffer->buffer.size();
+    p->stats.active_bytes -= capacity;
+    if (capacity > p->budget) return;
+    while (p->stats.retained_bytes > p->budget - capacity) {
+        p->stats.retained_bytes -= p->idle.back()->buffer.size();
+        p->idle.pop_back();
+    }
+    try {
+        p->idle.push_front(std::move(owned));
+        p->stats.retained_bytes += capacity;
+    } catch (const std::bad_alloc&) {
+        // Caching is optional, even when called from a Metal completion handler.
+    }
+}
+
+MRStatus mr_arena_reserve(MRBuffer* arena, size_t bytes, size_t alignment, size_t* cursor,
+                          size_t* offset, char** error) {
+    return mr_guard(error, [&] {
+        if (!arena || arena->external_ptr || !cursor || !offset || cursor == offset || !alignment ||
+            (alignment & (alignment - 1)) || *cursor > SIZE_MAX - (alignment - 1))
+            throw std::invalid_argument("mr_arena_reserve: invalid arena, cursor or alignment");
+        size_t start = (*cursor + alignment - 1) & ~(alignment - 1);
+        if (start > arena->logical_size || bytes > arena->logical_size - start)
+            throw std::invalid_argument("mr_arena_reserve: out of space");
+        *offset = start;
+        *cursor = start + bytes;
+    });
+}
 
 namespace {
 
 // `who` names the entry point in error messages.
+void bind_arguments(Launch& launch, const MRBindings& args, const char* who) {
+    if (args.buffer_count != launch.buffers.size() || args.scalar_count != launch.scalars.size() ||
+        (args.buffer_count && (!args.buffers || !args.buffer_offsets)) ||
+        (args.scalar_count && !args.scalars)) {
+        throw std::invalid_argument(std::string(who) + ": invalid argument arrays or counts");
+    }
+    for (size_t i = 0; i < args.buffer_count; ++i) {
+        if (!args.buffers[i]) {
+            throw std::invalid_argument(std::string(who) + ": buffers[" + std::to_string(i) +
+                                        "] is null");
+        }
+        const MRBuffer& buffer = *args.buffers[i];
+        size_t offset = args.buffer_offsets[i];
+        if ((offset >= buffer.logical_size && !(offset == 0 && buffer.logical_size == 0)) ||
+            offset > std::numeric_limits<size_t>::max() - buffer.external_offset) {
+            throw std::invalid_argument(std::string(who) + ": buffers[" + std::to_string(i) +
+                                        "] offset " + std::to_string(offset) +
+                                        " is out of bounds for a logical buffer of " +
+                                        std::to_string(buffer.logical_size) + " bytes");
+        }
+        launch.buffers[i] = {&args.buffers[i]->buffer, offset + buffer.external_offset};
+    }
+    for (size_t i = 0; i < args.scalar_count; ++i) {
+        if (!args.scalars[i]) {
+            throw std::invalid_argument(std::string(who) + ": scalars[" + std::to_string(i) +
+                                        "] is null");
+        }
+        launch.scalars[i].data = args.scalars[i];
+    }
+}
+
 Launch build_launch(const MRLaunchDesc* launch_desc, const char* who) {
     if (!launch_desc) throw std::invalid_argument(std::string(who) + ": launch is null");
     if (!launch_desc->pipeline)
@@ -244,31 +399,19 @@ Launch build_launch(const MRLaunchDesc* launch_desc, const char* who) {
                                     ": threadgroup_memory is required when its count is nonzero");
     }
 
+    if (launch_desc->buffer_count > 31 ||
+        launch_desc->scalar_count > 31 - launch_desc->buffer_count)
+        throw std::invalid_argument(std::string(who) + ": Metal allows at most 31 buffer bindings");
     Launch launch;
     launch.pipeline = launch_desc->pipeline->pipeline.get();
-    for (size_t i = 0; i < launch_desc->buffer_count; ++i) {
-        if (!launch_desc->buffers[i]) {
-            throw std::invalid_argument(std::string(who) + ": buffers[" + std::to_string(i) +
-                                        "] is null");
-        }
-        const MRBuffer& buffer = *launch_desc->buffers[i];
-        size_t offset = launch_desc->buffer_offsets[i];
-        if ((offset >= buffer.logical_size && !(offset == 0 && buffer.logical_size == 0)) ||
-            offset > std::numeric_limits<size_t>::max() - buffer.external_offset) {
-            throw std::invalid_argument(std::string(who) + ": buffers[" + std::to_string(i) +
-                                        "] offset " + std::to_string(offset) +
-                                        " is out of bounds for a logical buffer of " +
-                                        std::to_string(buffer.logical_size) + " bytes");
-        }
-        launch.buffers.push_back(
-            {&launch_desc->buffers[i]->buffer, offset + buffer.external_offset});
-    }
+    launch.buffers.resize(launch_desc->buffer_count);
+    launch.scalars.resize(launch_desc->scalar_count);
+    bind_arguments(launch,
+                   {launch_desc->buffers, launch_desc->buffer_offsets, launch_desc->buffer_count,
+                    launch_desc->scalars, launch_desc->scalar_count},
+                   who);
     for (size_t i = 0; i < launch_desc->scalar_count; ++i) {
-        if (!launch_desc->scalars[i]) {
-            throw std::invalid_argument(std::string(who) + ": scalars[" + std::to_string(i) +
-                                        "] is null");
-        }
-        launch.scalars.push_back({launch_desc->scalars[i], launch_desc->scalar_sizes[i]});
+        launch.scalars[i].size = launch_desc->scalar_sizes[i];
     }
     if (launch_desc->threadgroup_memory_count) {
         launch.threadgroup_memory.assign(
@@ -288,6 +431,26 @@ Launch build_launch(const MRLaunchDesc* launch_desc, const char* who) {
 
 }  // namespace
 
+MRStatus mr_tune_threadgroup(const MRLaunchDesc* desc, size_t* out_width, char** out_err_msg) {
+    return mr_guard(out_err_msg, [&] {
+        if (!out_width || !desc || desc->threadgroup_x)
+            throw std::invalid_argument(
+                "mr_tune_threadgroup: expected automatic sizing and output");
+        *out_width = tune_threadgroup(runtime(), build_launch(desc, "mr_tune_threadgroup"));
+    });
+}
+
+MRStatus mr_tune_shape(const MRLaunchDesc* desc, size_t out_xyz[3], char** error) {
+    return mr_guard(error, [&] {
+        if (!out_xyz || !desc || desc->threadgroup_x)
+            throw std::invalid_argument("mr_tune_shape: expected automatic sizing and output");
+        auto d = tune_shape(runtime(), build_launch(desc, "mr_tune_shape"));
+        out_xyz[0] = d.x;
+        out_xyz[1] = d.y;
+        out_xyz[2] = d.z;
+    });
+}
+
 MRStatus mr_dispatch(const MRLaunchDesc* launch_desc, char** out_err_msg) {
     return mr_guard(out_err_msg, [&] {
         Launch launch = build_launch(launch_desc, "mr_dispatch");
@@ -299,6 +462,73 @@ struct MRBatch {
     explicit MRBatch(MetalRuntime& rt) : batch(rt) {}
     CommandBatch batch;
 };
+
+MRStatus mr_batch_recycle(MRBatch* batch, MRBuffer* buffer, char** error) {
+    return mr_guard(error, [&] {
+        if (!batch || !buffer || !buffer->pool)
+            throw std::invalid_argument("mr_batch_recycle: expected batch and pooled buffer");
+        // On discard the captured owner is destroyed without invoking the handler.
+        struct Pending {
+            MRBuffer* buffer = nullptr;
+            ~Pending() { mr_release_buffer(buffer); }
+        };
+        auto pending = std::make_shared<Pending>();
+        pending->buffer = buffer;
+        try {
+            batch->batch.on_complete(
+                [pending](bool) { mr_release_buffer(std::exchange(pending->buffer, nullptr)); });
+        } catch (...) {
+            pending->buffer = nullptr;
+            throw;
+        }
+    });
+}
+
+struct MRPlan {
+    std::mutex mutex;
+    std::vector<std::shared_ptr<ComputePipeline>> pipelines;
+    std::vector<Launch> launches;
+
+    void prepare(const MRLaunchDesc& desc) {
+        Launch launch = build_launch(&desc, "mr_plan_create");
+        CommandBatch::validate_plan_launch(launch, runtime());
+        pipelines.push_back(desc.pipeline->pipeline);
+        launches.push_back(std::move(launch));
+    }
+
+    void add(CommandBatch& batch, const MRBindings* args) {
+        std::lock_guard<std::mutex> lock(mutex);
+        // Refresh every borrowed pointer before use, even after a failed replay.
+        for (size_t i = 0; i < launches.size(); ++i)
+            bind_arguments(launches[i], args[i], "mr_batch_add_plan");
+        std::lock_guard<std::mutex> batch_lock(batch.state_mutex_);
+        batch.check_open();
+        for (const auto& launch : launches) batch.encode_locked(launch);
+    }
+};
+
+MRStatus mr_plan_create(const MRLaunchDesc* launches, size_t count, MRPlan** out_plan,
+                        char** out_err_msg) {
+    if (out_plan) *out_plan = nullptr;
+    return mr_guard(out_err_msg, [&] {
+        if (!launches || !count || !out_plan)
+            throw std::invalid_argument("mr_plan_create: expected launches and an output");
+        auto plan = std::make_unique<MRPlan>();
+        for (size_t i = 0; i < count; ++i) plan->prepare(launches[i]);
+        *out_plan = plan.release();
+    });
+}
+
+void mr_release_plan(MRPlan* plan) { delete plan; }
+
+MRStatus mr_batch_add_plan(MRBatch* batch, MRPlan* plan, const MRBindings* bindings, size_t count,
+                           char** out_err_msg) {
+    return mr_guard(out_err_msg, [&] {
+        if (!batch || !plan || !bindings || count != plan->launches.size())
+            throw std::invalid_argument("mr_batch_add_plan: invalid handles or binding count");
+        plan->add(batch->batch, bindings);
+    });
+}
 
 MRStatus mr_batch_wait(MRBatch* batch, char** out_err_msg) {
     return mr_guard(out_err_msg, [&] {
@@ -322,6 +552,21 @@ MRStatus mr_batch_add(MRBatch* batch, const MRLaunchDesc* launch_desc, char** ou
         if (!batch) throw std::invalid_argument("mr_batch_add: batch is null");
         Launch launch = build_launch(launch_desc, "mr_batch_add");
         batch->batch.add(launch);
+    });
+}
+
+MRStatus mr_batch_on_complete(MRBatch* batch, MRCompletion callback, void* context, char** error) {
+    return mr_guard(error, [&] {
+        if (!batch || !callback) throw std::invalid_argument("mr_batch_on_complete: null argument");
+        batch->batch.on_complete(
+            [callback, context](bool ok) { callback(ok ? MR_OK : MR_ERROR_DISPATCH, context); });
+    });
+}
+
+MRStatus mr_batch_poll(MRBatch* batch, int* done, char** error) {
+    return mr_guard(error, [&] {
+        if (!batch || !done) throw std::invalid_argument("mr_batch_poll: null argument");
+        *done = batch->batch.poll();
     });
 }
 

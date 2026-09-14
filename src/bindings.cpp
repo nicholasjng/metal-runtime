@@ -353,6 +353,35 @@ void run(PyKernel& kernel, const GridArg& grid, const std::optional<Extent>& thr
     dispatch(runtime(), prepared.launch);
 }
 
+class PyPlan {
+    FixedPlan plan_;
+    std::vector<PreparedLaunch> owners_;
+    std::mutex mutex_;
+    bool sealed_ = false;
+
+   public:
+    void add(PyKernel& kernel, const GridArg& grid, const std::optional<Extent>& threadgroup,
+             const std::vector<BufferArg>& buffers, std::vector<HostArray> scalars,
+             const std::vector<size_t>& threadgroup_memory, size_t indirect_offset) {
+        auto prepared = prepare(kernel, grid, threadgroup, buffers, std::move(scalars),
+                                threadgroup_memory, indirect_offset);
+        std::lock_guard lock(mutex_);
+        if (sealed_) throw std::invalid_argument("plan already replayed");
+        owners_.push_back(std::move(prepared));
+        try {
+            plan_.add(std::move(owners_.back().launch));
+        } catch (...) {
+            owners_.pop_back();
+            throw;
+        }
+    }
+    void replay(CommandBatch& batch) {
+        std::lock_guard lock(mutex_);
+        plan_.replay(batch);
+        sealed_ = true;
+    }
+};
+
 class PyBatch {
    public:
     explicit PyBatch(bool concurrent) : batch_(runtime(), concurrent) {}
@@ -367,6 +396,13 @@ class PyBatch {
         // Pinned once each until wait().
         for (nb::object& obj : prepared.keepalive)
             keepalive_.try_emplace(obj.ptr(), std::move(obj));
+    }
+
+    void add_plan(PyPlan& plan) {
+        auto owner = nb::find(plan);
+        std::lock_guard lock(keepalive_mutex_);
+        keepalive_.try_emplace(owner.ptr(), std::move(owner));
+        plan.replay(batch_);
     }
 
     void barrier() { batch_.barrier(); }
@@ -680,6 +716,40 @@ FunctionNotFoundError
         .def("__repr__",
              [](PyKernel& k) { return "Kernel(function_name='" + k.function_name() + "')"; });
 
+    m.def(
+        "tune_threadgroup",
+        [](PyKernel& kernel, size_t grid, const std::vector<BufferArg>& buffers,
+           std::vector<HostArray> scalars) {
+            auto prepared =
+                prepare(kernel, Extent{grid}, std::nullopt, buffers, std::move(scalars), {}, 0);
+            nb::gil_scoped_release release;
+            return tune_threadgroup(runtime(), std::move(prepared.launch));
+        },
+        nb::sig("def tune_threadgroup(kernel: Kernel, grid: int, "
+                "buffers: Sequence[Buffer | tuple[Buffer, int]] = [], "
+                "scalars: Sequence[numpy.ndarray | numpy.generic] = []) -> int"),
+        "kernel"_a, "grid"_a, "buffers"_a = std::vector<BufferArg>(),
+        "scalars"_a = std::vector<HostArray>(),
+        "Repeatedly run a width-independent 1D kernel on replay-safe data and return a group "
+        "width.");
+
+    m.def(
+        "tune_shape",
+        [](PyKernel& kernel, const std::vector<size_t>& grid, const std::vector<BufferArg>& buffers,
+           std::vector<HostArray> scalars) {
+            auto prepared =
+                prepare(kernel, Extent{grid}, std::nullopt, buffers, std::move(scalars), {}, 0);
+            nb::gil_scoped_release release;
+            auto d = tune_shape(runtime(), std::move(prepared.launch));
+            return std::vector<size_t>{d.x, d.y, d.z};
+        },
+        nb::sig("def tune_shape(kernel: Kernel, grid: Sequence[int], buffers: Sequence[Buffer | "
+                "tuple[Buffer, int]] = [], scalars: Sequence[numpy.ndarray | numpy.generic] = []) "
+                "-> list[int]"),
+        "kernel"_a, "grid"_a, "buffers"_a = std::vector<BufferArg>(),
+        "scalars"_a = std::vector<HostArray>(),
+        "Repeatedly execute a shape-independent kernel and return three group dimensions.");
+
     m.def("run", &run, nb::sig(kLaunchSignature), "kernel"_a, "grid"_a,
           "threadgroup"_a = nb::none(), "buffers"_a = std::vector<BufferArg>(),
           "scalars"_a = std::vector<HostArray>(), "threadgroup_memory"_a = std::vector<size_t>(),
@@ -713,6 +783,14 @@ DispatchError
     The GPU aborted the command buffer.
 )doc");
 
+    nb::class_<PyPlan>(m, "Plan")
+        .def(nb::init<>())
+        .def("add", &PyPlan::add, nb::sig(kAddSignature), "kernel"_a, "grid"_a,
+             "threadgroup"_a = nb::none(), "buffers"_a = std::vector<BufferArg>(),
+             "scalars"_a = std::vector<HostArray>(), "threadgroup_memory"_a = std::vector<size_t>(),
+             "indirect_offset"_a = 0,
+             "Record a launch. Plan pins buffers and reads scalar array contents at replay.");
+
     nb::class_<PyBatch>(m, "Batch")
         // A full command queue blocks until a slot frees, so not with the GIL held.
         .def(nb::init<bool>(), "concurrent"_a = false, nb::call_guard<nb::gil_scoped_release>(),
@@ -737,6 +815,8 @@ Raises
 DispatchError
     This batch has already been committed.
 )doc")
+        .def("add_plan", &PyBatch::add_plan, "plan"_a,
+             "Encode the plan in order. The first replay seals the plan.")
         .def("barrier", &PyBatch::barrier,
              "Order buffer writes across a concurrent batch. Meaningless on a "
              "serial (default) batch.")

@@ -49,6 +49,13 @@ MR_EXPORT MRStatus mr_compile_library(const char* msl_source, size_t msl_source_
                                       char** out_err_msg);
 MR_EXPORT void mr_release_library(MRLibrary* library);
 
+typedef struct MRCacheStats {
+    size_t hits, builds, joined;
+    double build_seconds;
+} MRCacheStats;
+// NULL library selects process-wide library stats. Otherwise pipeline stats.
+MR_EXPORT MRStatus mr_cache_stats(MRLibrary* library, MRCacheStats* out, char** error);
+
 // Cached per library and function name.
 MR_EXPORT MRStatus mr_get_pipeline(MRLibrary* library, const char* function_name,
                                    MRPipeline** out_pipeline, char** out_err_msg);
@@ -76,6 +83,34 @@ typedef struct MRPipelineInfo {
 
 MR_EXPORT MRStatus mr_pipeline_info(const MRPipeline* pipeline, MRPipelineInfo* out_info,
                                     char** out_err_msg);
+
+// A thread-safe pool of uninitialized shared scratch buffers. The byte limit
+// covers idle storage only. Outstanding buffers keep the pool alive.
+typedef struct MRPool MRPool;
+typedef struct MRPoolStats {
+    size_t allocations, reuses, active_bytes, peak_active_bytes, retained_bytes;
+} MRPoolStats;
+MR_EXPORT MRStatus mr_pool_create(size_t budget, MRPool** out, char** error);
+MR_EXPORT void mr_release_pool(MRPool* pool);
+MR_EXPORT MRStatus mr_pool_stats(MRPool* pool, MRPoolStats* out, char** error);
+MR_EXPORT MRStatus mr_pool_acquire(MRPool* pool, size_t bytes, MRBuffer** out, char** error);
+// Reserve aligned bytes from an owned buffer. The caller owns the cursor,
+// initially zero. Use the resulting byte offset in MRLaunchDesc.
+MR_EXPORT MRStatus mr_arena_reserve(MRBuffer* arena, size_t bytes, size_t alignment, size_t* cursor,
+                                    size_t* offset, char** error);
+// Transfer a pooled buffer to its last uncommitted batch. On success the
+// handle is consumed. Otherwise the caller still owns it. For synchronous
+// use, call mr_release_buffer after waiting instead.
+MR_EXPORT MRStatus mr_batch_recycle(MRBatch* batch, MRBuffer* buffer, char** error);
+
+// Shared storage owned by the runtime until mr_release_buffer. Reuse across
+// launches. Wait for conflicting GPU work before accessing the bytes on CPU.
+MR_EXPORT MRStatus mr_buffer_alloc(size_t size_bytes, MRBuffer** out_buffer, char** out_err_msg);
+
+// Logical view, including the offset for wrapped memory. For a fallback copy,
+// this addresses the copy. NULL handles return NULL and 0 respectively.
+MR_EXPORT void* mr_buffer_contents(const MRBuffer* buffer);
+MR_EXPORT size_t mr_buffer_size(const MRBuffer* buffer);
 
 // Wraps `ptr` for mr_dispatch without copying: the range is rounded out to
 // page boundaries (a Metal requirement) and dispatch binds at the true
@@ -107,6 +142,37 @@ typedef struct MRLaunchDesc {
     size_t threadgroup_x, threadgroup_y, threadgroup_z;
 } MRLaunchDesc;
 
+// A reusable sequence. Preparation validates example launches, retains their
+// pipelines and copies all static dimensions, scalar sizes and scratch sizes.
+// Example buffers and scalar data are borrowed only during preparation.
+typedef struct MRPlan MRPlan;
+typedef struct MRBindings {
+    MRBuffer* const* buffers;
+    const size_t* buffer_offsets;
+    size_t buffer_count;
+    const void* const* scalars;
+    size_t scalar_count;
+} MRBindings;
+
+MR_EXPORT MRStatus mr_plan_create(const MRLaunchDesc* launches, size_t count, MRPlan** out_plan,
+                                  char** out_err_msg);
+MR_EXPORT void mr_release_plan(MRPlan* plan);
+
+// One binding set per launch, in order. Each scalar pointer must provide the
+// byte count declared at preparation. All bindings are checked before encoding.
+// Concurrent calls using the same plan serialize during host encoding only.
+MR_EXPORT MRStatus mr_batch_add_plan(MRBatch* batch, MRPlan* plan, const MRBindings* bindings,
+                                     size_t count, char** out_err_msg);
+
+// Repeatedly runs a replay-safe 1D kernel on the supplied data. Requires
+// automatic sizing, no dynamic scratch and correctness at any group width.
+// Store the result in threadgroup_x with threadgroup_y = threadgroup_z = 1.
+MR_EXPORT MRStatus mr_tune_threadgroup(const MRLaunchDesc* launch, size_t* out_width,
+                                       char** out_err_msg);
+
+// As above for 1D, 2D and 3D grids. Writes three dimensions to out_xyz.
+MR_EXPORT MRStatus mr_tune_shape(const MRLaunchDesc* launch, size_t out_xyz[3], char** error);
+
 // Blocks until the launch completes.
 MR_EXPORT MRStatus mr_dispatch(const MRLaunchDesc* launch, char** out_err_msg);
 
@@ -117,6 +183,16 @@ MR_EXPORT MRStatus mr_dispatch(const MRLaunchDesc* launch, char** out_err_msg);
 // mr_batch_create and mr_dispatch block until one completes or is released.
 MR_EXPORT MRStatus mr_batch_create(MRBatch** out_batch, char** out_err_msg);
 MR_EXPORT MRStatus mr_batch_add(MRBatch* batch, const MRLaunchDesc* launch, char** out_err_msg);
+// Register before commit. Runs on Metal's completion thread, including after
+// release of a submitted batch. Keep context alive and do not wait on this
+// batch in the callback. Uncommitted batches never invoke the callback.
+typedef void (*MRCompletion)(MRStatus status, void* context);
+MR_EXPORT MRStatus mr_batch_on_complete(MRBatch* batch, MRCompletion callback, void* context,
+                                        char** error);
+// Nonblocking GPU status. Writes 0 before submission or while pending, 1
+// after GPU success. Returns MR_ERROR_DISPATCH on failure. Does not wait
+// for callbacks or submit pending commands.
+MR_EXPORT MRStatus mr_batch_poll(MRBatch* batch, int* done, char** error);
 MR_EXPORT MRStatus mr_batch_commit(MRBatch* batch, char** out_err_msg);
 
 // Commits if needed, then blocks; a faulted command buffer is MR_ERROR_DISPATCH.

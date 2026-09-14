@@ -56,6 +56,8 @@ class MR_API Library {
     Library(const Library&) = delete;
     Library& operator=(const Library&) = delete;
 
+    CacheStats stats() const { return pipelines_.stats(); }
+
     // Cached per (name, constants as given). Throws MSLFunctionNotFoundError
     // for an unknown name, MSLCompileError for constants that don't match
     // the function's declaration.
@@ -71,6 +73,5 @@ class MR_API Library {
     NS::SharedPtr<MTL::Library> library_;
 
     static constexpr size_t kMaxCachedPipelines = 128;
-    std::mutex mutex_;
-    LruCache<ComputePipeline> pipelines_{kMaxCachedPipelines};
+    BuildCache<ComputePipeline> pipelines_{kMaxCachedPipelines};
 };

@@ -45,30 +45,15 @@ std::shared_ptr<Library> MetalRuntime::library_for(const std::string& msl_source
     std::string serialized = options.cache_key();
     const std::string key = std::to_string(serialized.size()) + ":" + serialized + msl_source;
 
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (auto hit = libraries_.find(key)) return hit;
-    }
-    // Compiled outside the lock.
-    auto library = std::make_shared<Library>(device_.get(), msl_source, options);
-    std::lock_guard<std::mutex> lock(mutex_);
-    return libraries_.insert(key, std::move(library));
+    return libraries_.get(
+        key, [&] { return std::make_shared<Library>(device_.get(), msl_source, options); });
 }
 
-void MetalRuntime::set_library_cache_limit(size_t limit) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    libraries_.set_limit(limit);
-}
+void MetalRuntime::set_library_cache_limit(size_t limit) { libraries_.set_limit(limit); }
 
-size_t MetalRuntime::library_cache_size() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return libraries_.size();
-}
+size_t MetalRuntime::library_cache_size() const { return libraries_.size(); }
 
-void MetalRuntime::clear_library_cache() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    libraries_.clear();
-}
+void MetalRuntime::clear_library_cache() { libraries_.clear(); }
 
 void MetalRuntime::start_capture(const std::string& path) {
     if (path.empty()) throw std::invalid_argument("start_capture: output path must not be empty");

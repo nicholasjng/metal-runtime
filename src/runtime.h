@@ -47,6 +47,7 @@ class MR_API MetalRuntime {
     void set_library_cache_limit(size_t limit);
     size_t library_cache_size() const;
     void clear_library_cache();
+    CacheStats stats() const { return libraries_.stats(); }
 
     // GPU trace capture of every queue on this device.
     void start_capture(const std::string& path);
@@ -59,8 +60,7 @@ class MR_API MetalRuntime {
     bool non_uniform_threadgroups_ = false;
     size_t max_threadgroup_memory_ = 0;
 
-    mutable std::mutex mutex_;
-    LruCache<Library> libraries_{kDefaultLibraryCacheLimit};
+    BuildCache<Library> libraries_{kDefaultLibraryCacheLimit};
 
     mutable std::mutex capture_mutex_;
     bool capture_started_ = false;

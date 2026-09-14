@@ -1,6 +1,7 @@
 #include "dispatch.h"
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -179,6 +180,8 @@ ComputePipeline::ComputePipeline(MTL::Device* device, MTL::Function* function,
             BindingInfo info{binding->index(), binding->name()->utf8String()};
             if (binding->type() == MTL::BindingTypeBuffer) {
                 info.data_size = ((MTL::BufferBinding*)binding)->bufferDataSize();
+                if (info.index < 31 && binding->access() == MTL::BindingAccessReadOnly)
+                    read_only_slots_ |= uint32_t{1} << info.index;
                 buffer_bindings_.push_back(std::move(info));
             } else if (binding->type() == MTL::BindingTypeThreadgroupMemory) {
                 threadgroup_bindings_.push_back(std::move(info));
@@ -233,22 +236,67 @@ CommandBatch::~CommandBatch() {
     if (!committed_ && encoder_) encoder_->endEncoding();
 }
 
-void CommandBatch::add(const Launch& launch) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+void CommandBatch::validate_plan_launch(const Launch& launch, const MetalRuntime& rt) {
+    validate(launch, rt.supports_non_uniform_threadgroups(), rt.max_threadgroup_memory_length());
+}
+
+void CommandBatch::check_open() const {
     if (committed_ || discarded_) {
         throw DispatchError(std::string("cannot add to a batch that has already been ") +
                             (committed_ ? "committed" : "discarded"));
     }
-    validate(launch, non_uniform_, max_threadgroup_memory_);
+}
 
-    encoder_->setComputePipelineState(launch.pipeline->handle());
-    NS::UInteger index = 0;
-    for (const auto& [buffer, offset] : launch.buffers) {
-        encoder_->setBuffer(buffer->handle(), offset, index++);
+void CommandBatch::add(const Launch& launch) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    check_open();
+    validate(launch, non_uniform_, max_threadgroup_memory_);
+    encode_locked(launch);
+}
+
+void CommandBatch::encode_locked(const Launch& launch) {
+    if (pipeline_ != launch.pipeline->handle()) {
+        pipeline_ = launch.pipeline->handle();
+        encoder_->setComputePipelineState(pipeline_);
     }
+    NS::UInteger index = 0;
+    // A wide, changing argument list amortizes setBuffers. Keep the
+    // individual state cache for fixed bindings and offset-only updates.
+    if (launch.buffers.size() >= 8 && buffers_[0] != launch.buffers.front().buffer->handle() &&
+        buffers_[1] != launch.buffers[1].buffer->handle()) {
+        for (const auto& [buffer, offset] : launch.buffers) {
+            buffers_[index] = buffer->handle();
+            offsets_[index++] = offset;
+        }
+        encoder_->setBuffers(buffers_, offsets_, NS::Range::Make(0, index));
+    } else {
+        for (const auto& [buffer, offset] : launch.buffers) {
+            if (buffers_[index] != buffer->handle()) {
+                encoder_->setBuffer(buffer->handle(), offset, index);
+                buffers_[index] = buffer->handle();
+            } else if (offset != offsets_[index]) {
+                encoder_->setBufferOffset(offset, index);
+            }
+            offsets_[index++] = offset;
+        }
+    }
+    uint32_t next_slots = 0;
     for (const auto& scalar : launch.scalars) {
+        const uint32_t bit = uint32_t{1} << index;
+        if (scalar.size == sizeof(uint32_t) && (launch.pipeline->read_only_slots() & bit)) {
+            uint32_t bits;
+            std::memcpy(&bits, scalar.data, sizeof(bits));
+            next_slots |= bit;
+            if ((scalar_slots_ & bit) && scalar_bits_[index] == bits) {
+                ++index;
+                continue;
+            }
+            scalar_bits_[index] = bits;
+        }
+        buffers_[index] = nullptr;  // setBytes replaces any buffer at this slot.
         encoder_->setBytes(scalar.data, scalar.size, index++);
     }
+    scalar_slots_ = next_slots;
     for (size_t i = 0; i < launch.threadgroup_memory.size(); ++i) {
         encoder_->setThreadgroupMemoryLength(
             rounded_threadgroup_length(launch.threadgroup_memory[i]), i);
@@ -268,6 +316,18 @@ void CommandBatch::add(const Launch& launch) {
     }
 }
 
+void FixedPlan::add(Launch launch) {
+    CommandBatch::validate_plan_launch(launch, runtime());
+    launches_.push_back(std::move(launch));
+}
+
+void FixedPlan::replay(CommandBatch& batch) const {
+    if (launches_.empty()) throw std::invalid_argument("cannot replay an empty plan");
+    std::lock_guard lock(batch.state_mutex_);
+    batch.check_open();
+    for (const auto& launch : launches_) batch.encode_locked(launch);
+}
+
 void CommandBatch::barrier() {
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (committed_ || discarded_) {
@@ -275,6 +335,24 @@ void CommandBatch::barrier() {
                             (committed_ ? "committed" : "discarded"));
     }
     encoder_->memoryBarrier(MTL::BarrierScopeBuffers);
+}
+
+void CommandBatch::on_complete(std::function<void(bool)> handler) {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    check_open();
+    command_buffer_->addCompletedHandler([handler = std::move(handler)](MTL::CommandBuffer* cb) {
+        AutoreleaseScope scope;
+        handler(cb->status() == MTL::CommandBufferStatusCompleted);
+    });
+}
+
+bool CommandBatch::poll() {
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    if (!committed_) return false;
+    auto status = command_buffer_->status();
+    if (status == MTL::CommandBufferStatusError)
+        throw DispatchError("kernel execution failed: " + describe(command_buffer_->error()));
+    return status == MTL::CommandBufferStatusCompleted;
 }
 
 void CommandBatch::commit() {
@@ -329,4 +407,68 @@ void dispatch(MetalRuntime& rt, const Launch& launch) {
     CommandBatch batch(rt);
     batch.add(launch);
     batch.wait();
+}
+
+size_t tune_threadgroup(MetalRuntime& rt, Launch launch) {
+    if (!launch.pipeline || !launch.grid.x || launch.grid.y != 1 || launch.grid.z != 1 ||
+        launch.indirect_grid || !launch.threadgroup_memory.empty()) {
+        throw std::invalid_argument("tuning requires a direct 1D grid without dynamic scratch");
+    }
+    return tune_shape(rt, std::move(launch)).x;
+}
+
+Dim3 tune_shape(MetalRuntime& rt, Launch launch) {
+    auto grid = launch.grid;
+    if (!launch.pipeline || !grid.x || !grid.y || !grid.z || launch.indirect_grid ||
+        !launch.threadgroup_memory.empty())
+        throw std::invalid_argument("tuning requires a direct grid without dynamic scratch");
+    const auto legal = [&](Dim3 d) {
+        return rt.supports_non_uniform_threadgroups() ||
+               (!(grid.x % d.x) && !(grid.y % d.y) && !(grid.z % d.z));
+    };
+    auto initial = launch.pipeline->default_threadgroup(grid);
+    std::vector<Dim3> shapes{legal(initial) ? initial : Dim3{}};
+    auto consider = [&](Dim3 d) {
+        if (d.x > grid.x || d.y > grid.y || d.z > grid.z ||
+            d.volume() > launch.pipeline->max_threads_per_threadgroup() ||
+            d.volume() % std::max<size_t>(1, launch.pipeline->thread_execution_width()) ||
+            !legal(d))
+            return;
+        if (d.x != initial.x || d.y != initial.y || d.z != initial.z) shapes.push_back(d);
+    };
+    if (grid.y == 1 && grid.z == 1) {
+        for (size_t n : {64, 128, 256, 512}) consider({n, 1, 1});
+    } else {
+        for (Dim3 d : {Dim3{8, 8, 1}, Dim3{16, 8, 1}, Dim3{16, 16, 1}, Dim3{32, 4, 1},
+                       Dim3{32, 8, 1}, Dim3{4, 4, 4}, Dim3{8, 4, 4}, Dim3{8, 8, 4}, Dim3{16, 4, 2}})
+            consider(d);
+    }
+    auto measure = [&](Dim3 shape, size_t repeats) {
+        launch.threadgroup = shape;
+        CommandBatch batch(rt);
+        for (size_t i = 0; i < repeats; ++i) batch.add(launch);
+        batch.wait();
+        return batch.gpu_time().value();
+    };
+
+    // Warm up every candidate. Amortize timestamp noise on short kernels,
+    // but avoid multiplying the cost of long-running ones.
+    double slowest = 0;
+    for (auto shape : shapes) slowest = std::max(slowest, measure(shape, 1));
+    const size_t repeats = std::clamp(0.0005 / std::max(slowest, 1e-6), 1.0, 64.0);
+    std::vector<std::vector<double>> samples(shapes.size());
+    for (size_t round = 0; round < 5; ++round) {
+        for (size_t j = 0; j < shapes.size(); ++j) {
+            size_t i = (j + round) % shapes.size();
+            samples[i].push_back(measure(shapes[i], repeats));
+        }
+    }
+    size_t best = 0;
+    for (size_t i = 0; i < shapes.size(); ++i) {
+        auto& row = samples[i];
+        std::sort(row.begin(), row.end());
+        if (row[2] > 0 && row[2] < samples[best][2]) best = i;
+    }
+    // Keep the default for small differences or unavailable timestamps.
+    return samples[best][2] < 0.95 * samples[0][2] ? shapes[best] : shapes[0];
 }

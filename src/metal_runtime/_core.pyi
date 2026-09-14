@@ -266,6 +266,26 @@ class Kernel:
         Bytes of threadgroup memory the kernel itself declares, before any dynamic threadgroup_memory passed to run().
         """
 
+def tune_threadgroup(
+    kernel: Kernel,
+    grid: int,
+    buffers: Sequence[Buffer | tuple[Buffer, int]] = [],
+    scalars: Sequence[numpy.ndarray | numpy.generic] = [],
+) -> int:
+    """
+    Repeatedly run a width-independent 1D kernel on replay-safe data and return a group width.
+    """
+
+def tune_shape(
+    kernel: Kernel,
+    grid: Sequence[int],
+    buffers: Sequence[Buffer | tuple[Buffer, int]] = [],
+    scalars: Sequence[numpy.ndarray | numpy.generic] = [],
+) -> list[int]:
+    """
+    Repeatedly execute a shape-independent kernel and return three group dimensions.
+    """
+
 def run(
     kernel: Kernel,
     grid: int | Sequence[int] | Buffer,
@@ -304,6 +324,22 @@ def run(
         The GPU aborted the command buffer.
     """
 
+class Plan:
+    def __init__(self) -> None: ...
+    def add(
+        self,
+        kernel: Kernel,
+        grid: int | Sequence[int] | Buffer,
+        threadgroup: int | Sequence[int] | None = None,
+        buffers: Sequence[Buffer | tuple[Buffer, int]] = [],
+        scalars: Sequence[numpy.ndarray | numpy.generic] = [],
+        threadgroup_memory: Sequence[int] = [],
+        indirect_offset: int = 0,
+    ) -> None:
+        """
+        Record a launch. Plan pins buffers and reads scalar array contents at replay.
+        """
+
 class Batch:
     def __init__(self, concurrent: bool = False) -> None:
         """
@@ -334,6 +370,9 @@ class Batch:
         DispatchError
             This batch has already been committed.
         """
+
+    def add_plan(self, plan: Plan) -> None:
+        """Encode the plan in order. The first replay seals the plan."""
 
     def barrier(self) -> None:
         """

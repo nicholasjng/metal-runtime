@@ -543,3 +543,34 @@ def bench_buffer_ops(state: mew.State, op: str) -> None:
             existing.to_numpy()
     if op != "to_numpy":
         state.set_bytes_processed(state.iterations * array.nbytes)
+
+
+@mew.parametrize(
+    [{"width": w} for w in ("default", "tuned")],
+    ids=["default", "tuned"],
+    tags="shape",
+    use_real_time=True,
+    unit="us",
+)
+def bench_tuned_map(state: mew.State, width: str) -> None:
+    """Steady-state batched map, excluding one-time tuning."""
+    source = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void map1(device float* out [[buffer(0)]], device float* x [[buffer(1)]],
+                     uint tid [[thread_position_in_grid]]) {
+        float a = x[tid];
+        for (int j = 0; j < 32; ++j) a = fma(a, 0.99f, 0.01f);
+        out[tid] = a;
+    }
+    """
+    kernel = mr.Kernel(source, "map1")
+    buffers = [mr.Buffer.zeros([N]), mr.Buffer.zeros([N])]
+    tg = mr.tune_threadgroup(kernel, N, buffers) if width == "tuned" else None
+    mr.run(kernel, N, tg, buffers)
+    np.testing.assert_allclose(buffers[0].to_numpy(), 1 - 0.99**32, rtol=1e-5)
+    for count in state.batches(STEPS):
+        batch = mr.Batch()
+        for _ in range(count):
+            batch.add(kernel, N, tg, buffers)
+        batch.wait()

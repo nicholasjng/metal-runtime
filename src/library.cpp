@@ -289,13 +289,8 @@ NS::SharedPtr<MTL::Function> Library::create_specialized(const std::string& name
 std::shared_ptr<ComputePipeline> Library::pipeline_for(const std::string& name,
                                                        const FunctionConstants& constants) {
     const std::string key = pipeline_key(name, constants);
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (auto hit = pipelines_.find(key)) return hit;
-    }
-    // Built outside the lock; a racing build of the same key is dropped.
-    NS::SharedPtr<MTL::Function> fn = create_specialized(name, constants);
-    auto pipeline = std::make_shared<ComputePipeline>(device_, fn.get(), name);
-    std::lock_guard<std::mutex> lock(mutex_);
-    return pipelines_.insert(key, std::move(pipeline));
+    return pipelines_.get(key, [&] {
+        NS::SharedPtr<MTL::Function> fn = create_specialized(name, constants);
+        return std::make_shared<ComputePipeline>(device_, fn.get(), name);
+    });
 }

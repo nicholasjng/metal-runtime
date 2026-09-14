@@ -1,5 +1,7 @@
 #pragma once
 #include <cstddef>
+#include <cstdint>
+#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -54,6 +56,8 @@ class MR_API ComputePipeline {
     const std::vector<BindingInfo>& buffer_bindings() const { return buffer_bindings_; }
     const std::vector<BindingInfo>& threadgroup_bindings() const { return threadgroup_bindings_; }
 
+    uint32_t read_only_slots() const { return read_only_slots_; }
+
     // Whole SIMD groups up to the kernel's ceiling.
     Dim3 default_threadgroup(Dim3 grid) const;
 
@@ -63,6 +67,7 @@ class MR_API ComputePipeline {
     std::vector<BindingInfo> buffer_bindings_;
     std::vector<BindingInfo> threadgroup_bindings_;
 
+    uint32_t read_only_slots_ = 0;
     size_t max_threads_per_threadgroup_ = 0;
     size_t thread_execution_width_ = 0;
     size_t static_threadgroup_memory_length_ = 0;
@@ -109,6 +114,8 @@ class MR_API CommandBatch {
 
     // Submits without blocking.
     void commit();
+    void on_complete(std::function<void(bool)> handler);
+    bool poll();
 
     // Commits if needed, then blocks until done. Throws DispatchError on a
     // faulted command buffer. Every caller blocks, however many times.
@@ -125,11 +132,23 @@ class MR_API CommandBatch {
     }
 
    private:
+    friend struct MRPlan;
+    friend class FixedPlan;
+    static void validate_plan_launch(const Launch& launch, const MetalRuntime& rt);
+    void check_open() const;
+    void encode_locked(const Launch& launch);
     void commit_locked();
 
     // Declaration order: the encoder is released before its command buffer.
     NS::SharedPtr<MTL::CommandBuffer> command_buffer_;
     NS::SharedPtr<MTL::ComputeCommandEncoder> encoder_;
+    // The command buffer retains encoded resources for the lifetime of this encoder.
+    MTL::ComputePipelineState* pipeline_ = nullptr;
+    MTL::Buffer* buffers_[31] = {};
+    size_t offsets_[31];
+    // Only 4-byte values at reflected read-only slots in the previous launch.
+    uint32_t scalar_slots_ = 0;
+    uint32_t scalar_bits_[31];
     mutable std::mutex state_mutex_;
     bool committed_ = false;
     bool discarded_ = false;
@@ -137,5 +156,19 @@ class MR_API CommandBatch {
     size_t max_threadgroup_memory_ = 0;
     std::optional<double> gpu_time_;
 };
+
+// Fixed bindings. The owner pins argument storage and pipelines until replay.
+class MR_API FixedPlan {
+   public:
+    void add(Launch launch);
+    void replay(CommandBatch& batch) const;
+
+   private:
+    std::vector<Launch> launches_;
+};
+
+// Runs repeatedly on replay-safe data. Only for group-shape-independent work.
+MR_API Dim3 tune_shape(MetalRuntime& rt, Launch launch);
+MR_API size_t tune_threadgroup(MetalRuntime& rt, Launch launch);
 
 MR_API void dispatch(MetalRuntime& rt, const Launch& launch);
