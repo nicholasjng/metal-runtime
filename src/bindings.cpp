@@ -410,6 +410,17 @@ class PyBatch {
             keepalive_.try_emplace(obj.ptr(), std::move(obj));
     }
 
+    void copy(PyBuffer& src, PyBuffer& dst, std::optional<size_t> size, size_t src_offset,
+              size_t dst_offset) {
+        if (src_offset > src.nbytes()) throw std::invalid_argument("copy exceeds buffer bounds");
+        batch_.copy(*src.buffer(), src_offset, *dst.buffer(), dst_offset,
+                    size.value_or(src.nbytes() - src_offset));
+    }
+    void fill(PyBuffer& dst, uint8_t value, std::optional<size_t> size, size_t offset) {
+        if (offset > dst.nbytes()) throw std::invalid_argument("fill exceeds buffer bounds");
+        batch_.fill(*dst.buffer(), offset, size.value_or(dst.nbytes() - offset), value);
+    }
+
     void add_plan(PyPlan& plan) {
         auto owner = nb::find(plan);
         std::lock_guard lock(keepalive_mutex_);
@@ -829,6 +840,11 @@ Raises
 DispatchError
     This batch has already been committed.
 )doc")
+        .def("copy", &PyBatch::copy, "src"_a, "dst"_a, "size"_a = nb::none(), "src_offset"_a = 0,
+             "dst_offset"_a = 0,
+             "Copy bytes, defaulting to the remainder of src. Overlap is invalid.")
+        .def("fill", &PyBatch::fill, "dst"_a, "value"_a = 0, "size"_a = nb::none(), "offset"_a = 0,
+             "Repeat a byte value over a range, defaulting to the remainder of dst.")
         .def("add_plan", &PyBatch::add_plan, "plan"_a,
              "Encode the plan in order. The first replay seals the plan.")
         .def("barrier", &PyBatch::barrier,

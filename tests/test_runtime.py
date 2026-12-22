@@ -1570,3 +1570,26 @@ def test_nested_buffer_views():
     del view
     bits[0] = 0
     np.testing.assert_array_equal(alias, [0, 10, 11, 12])
+
+
+def test_interleaved_copy_fill_and_compute():
+    arena = mr.Buffer.zeros([12])
+    first = arena.view([4])
+    second = arena.view([4], 16)
+    kernel = mr.Kernel(_ADD_ONE_SOURCE, "add_one")
+    batch = mr.Batch()
+    batch.add(kernel, 4, buffers=[first])
+    batch.copy(first, second)
+    batch.fill(first, 0, size=8)
+    batch.add(kernel, 4, buffers=[first])
+    batch.copy(first, arena, size=8, src_offset=8, dst_offset=32)
+    batch.fill(arena.view([16], 32, "uint8"), 7, offset=8)
+    with pytest.raises(ValueError):
+        batch.copy(first, arena, size=12, dst_offset=4)
+    with pytest.raises(ValueError):
+        batch.fill(first, 0, size=17)
+    batch.wait()
+    np.testing.assert_array_equal(arena.to_numpy()[:10], [1, 1, 2, 2, 1, 1, 1, 1, 2, 2])
+    np.testing.assert_array_equal(arena.to_numpy().view(np.uint8)[40:], 7)
+    with pytest.raises(mr.DispatchError):
+        batch.fill(first)

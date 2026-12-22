@@ -224,17 +224,66 @@ CommandBatch::CommandBatch(MetalRuntime& rt, bool concurrent)
     if (!command_buffer_) {
         throw DispatchError("could not create a Metal command buffer");
     }
-    encoder_ = NS::RetainPtr(
-        concurrent ? command_buffer_->computeCommandEncoder(MTL::DispatchTypeConcurrent)
-                   : command_buffer_->computeCommandEncoder());
-    if (!encoder_) {
-        throw DispatchError("could not create a Metal compute command encoder");
+    concurrent_ = concurrent;
+}
+
+void CommandBatch::end_encoding() {
+    if (encoder_) {
+        encoder_->endEncoding();
+        encoder_.reset();
+        pipeline_ = nullptr;
+        std::fill_n(buffers_, 31, nullptr);
+        scalar_slots_ = 0;
+    }
+    if (blit_) {
+        blit_->endEncoding();
+        blit_.reset();
     }
 }
 
-CommandBatch::~CommandBatch() {
-    // Metal requires an open encoder to be ended before its command buffer is released.
-    if (!committed_ && encoder_) encoder_->endEncoding();
+void CommandBatch::compute() {
+    if (encoder_) return;
+    end_encoding();
+    AutoreleaseScope scope;
+    encoder_ = NS::RetainPtr(
+        concurrent_ ? command_buffer_->computeCommandEncoder(MTL::DispatchTypeConcurrent)
+                    : command_buffer_->computeCommandEncoder());
+    if (!encoder_) throw DispatchError("could not create a Metal compute command encoder");
+}
+
+void CommandBatch::blit() {
+    if (blit_) return;
+    end_encoding();
+    AutoreleaseScope scope;
+    blit_ = NS::RetainPtr(command_buffer_->blitCommandEncoder());
+    if (!blit_) throw DispatchError("could not create a Metal blit encoder");
+}
+
+CommandBatch::~CommandBatch() { end_encoding(); }
+
+void CommandBatch::copy(const Buffer& src, size_t from, Buffer& dst, size_t to, size_t bytes) {
+    std::lock_guard lock(state_mutex_);
+    check_open();
+    if (from > src.size() || bytes > src.size() - from || to > dst.size() ||
+        bytes > dst.size() - to)
+        throw std::invalid_argument("copy exceeds buffer bounds");
+    if (!bytes) return;
+    from += src.offset();
+    to += dst.offset();
+    if (src.handle() == dst.handle() && std::max(from, to) - std::min(from, to) < bytes)
+        throw std::invalid_argument("overlapping Metal buffer copy");
+    blit();
+    blit_->copyFromBuffer(src.handle(), from, dst.handle(), to, bytes);
+}
+
+void CommandBatch::fill(Buffer& dst, size_t offset, size_t bytes, uint8_t value) {
+    std::lock_guard lock(state_mutex_);
+    check_open();
+    if (offset > dst.size() || bytes > dst.size() - offset)
+        throw std::invalid_argument("fill exceeds buffer bounds");
+    if (!bytes) return;
+    blit();
+    blit_->fillBuffer(dst.handle(), NS::Range::Make(dst.offset() + offset, bytes), value);
 }
 
 void CommandBatch::validate_plan_launch(const Launch& launch, const MetalRuntime& rt) {
@@ -256,6 +305,7 @@ void CommandBatch::add(const Launch& launch) {
 }
 
 void CommandBatch::encode_locked(const Launch& launch) {
+    compute();
     if (pipeline_ != launch.pipeline->handle()) {
         pipeline_ = launch.pipeline->handle();
         encoder_->setComputePipelineState(pipeline_);
@@ -337,7 +387,7 @@ void CommandBatch::barrier() {
         throw DispatchError(std::string("cannot add a barrier to a batch that has already been ") +
                             (committed_ ? "committed" : "discarded"));
     }
-    encoder_->memoryBarrier(MTL::BarrierScopeBuffers);
+    if (encoder_) encoder_->memoryBarrier(MTL::BarrierScopeBuffers);
 }
 
 void CommandBatch::on_complete(std::function<void(bool)> handler) {
@@ -369,7 +419,7 @@ void CommandBatch::commit_locked() {
     committed_ = true;
 
     AutoreleaseScope scope;
-    encoder_->endEncoding();
+    end_encoding();
     command_buffer_->commit();
 }
 
@@ -401,8 +451,7 @@ void CommandBatch::discard() {
 
     // The queue counts uncommitted command buffers against its limit too.
     AutoreleaseScope scope;
-    encoder_->endEncoding();
-    encoder_.reset();
+    end_encoding();
     command_buffer_.reset();
 }
 

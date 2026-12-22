@@ -277,3 +277,11 @@ The shape and dtype must fit inside the parent. NumPy, DLPack and Metal
 see the same slice. In C use `mr_buffer_view` and release each handle once.
 A view keeps pooled memory checked out. Kernel authors still control indexing
 inside the shader and must respect the logical bounds.
+
+### Device copies and fills
+
+Use `batch.fill(dst, 0)` to clear an accumulator and `batch.copy(src, dst)`
+to save a solver state. Sizes and offsets are bytes relative to the view.
+Fill repeats one byte. Copy defaults to the remaining source bytes and
+rejects overlap. Both can appear between kernel launches in a serial batch.
+The C equivalents are `mr_batch_fill` and `mr_batch_copy`.

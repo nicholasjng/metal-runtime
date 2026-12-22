@@ -376,6 +376,21 @@ class Batch:
             This batch has already been committed.
         """
 
+    def copy(
+        self,
+        src: Buffer,
+        dst: Buffer,
+        size: int | None = None,
+        src_offset: int = 0,
+        dst_offset: int = 0,
+    ) -> None:
+        """Copy bytes, defaulting to the remainder of src. Overlap is invalid."""
+
+    def fill(
+        self, dst: Buffer, value: int = 0, size: int | None = None, offset: int = 0
+    ) -> None:
+        """Repeat a byte value over a range, defaulting to the remainder of dst."""
+
     def add_plan(self, plan: Plan) -> None:
         """Encode the plan in order. The first replay seals the plan."""
 

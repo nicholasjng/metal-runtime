@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #if defined(__GNUC__)
 #define MR_EXPORT __attribute__((visibility("default")))
@@ -187,6 +188,11 @@ MR_EXPORT MRStatus mr_dispatch(const MRLaunchDesc* launch, char** out_err_msg);
 // Metal's queue holds at most 64 command buffers, committed or not: past that,
 // mr_batch_create and mr_dispatch block until one completes or is released.
 MR_EXPORT MRStatus mr_batch_create(MRBatch** out_batch, char** out_err_msg);
+// Byte ranges relative to each logical view. Copy ranges must not overlap.
+MR_EXPORT MRStatus mr_batch_copy(MRBatch* batch, const MRBuffer* src, size_t src_offset,
+                                 MRBuffer* dst, size_t dst_offset, size_t bytes, char** error);
+MR_EXPORT MRStatus mr_batch_fill(MRBatch* batch, MRBuffer* dst, size_t offset, size_t bytes,
+                                 uint8_t value, char** error);
 MR_EXPORT MRStatus mr_batch_add(MRBatch* batch, const MRLaunchDesc* launch, char** out_err_msg);
 // Register before commit. Runs on Metal's completion thread, including after
 // release of a submitted batch. Keep context alive and do not wait on this

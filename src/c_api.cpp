@@ -581,6 +581,31 @@ MRStatus mr_batch_create(MRBatch** out_batch, char** out_err_msg) {
     });
 }
 
+MRStatus mr_batch_copy(MRBatch* batch, const MRBuffer* src, size_t from, MRBuffer* dst, size_t to,
+                       size_t bytes, char** error) {
+    return mr_guard(error, [&] {
+        if (!batch || !src || !dst || from > src->logical_size ||
+            bytes > src->logical_size - from || to > dst->logical_size ||
+            bytes > dst->logical_size - to)
+            throw std::invalid_argument("mr_batch_copy: invalid buffer or range");
+        auto a = reinterpret_cast<uintptr_t>(mr_buffer_contents(src)) + from;
+        auto b = reinterpret_cast<uintptr_t>(mr_buffer_contents(dst)) + to;
+        if (std::max(a, b) - std::min(a, b) < bytes)
+            throw std::invalid_argument("mr_batch_copy: overlapping ranges");
+        batch->batch.copy(src->buffer, src->external_offset + from, dst->buffer,
+                          dst->external_offset + to, bytes);
+    });
+}
+
+MRStatus mr_batch_fill(MRBatch* batch, MRBuffer* dst, size_t offset, size_t bytes, uint8_t value,
+                       char** error) {
+    return mr_guard(error, [&] {
+        if (!batch || !dst || offset > dst->logical_size || bytes > dst->logical_size - offset)
+            throw std::invalid_argument("mr_batch_fill: invalid buffer or range");
+        batch->batch.fill(dst->buffer, dst->external_offset + offset, bytes, value);
+    });
+}
+
 MRStatus mr_batch_add(MRBatch* batch, const MRLaunchDesc* launch_desc, char** out_err_msg) {
     return mr_guard(out_err_msg, [&] {
         if (!batch) throw std::invalid_argument("mr_batch_add: batch is null");

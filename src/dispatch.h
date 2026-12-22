@@ -16,6 +16,7 @@ namespace MTL {
 class Device;
 class CommandBuffer;
 class ComputeCommandEncoder;
+class BlitCommandEncoder;
 class ComputePipelineState;
 class Function;
 }  // namespace MTL
@@ -111,6 +112,8 @@ class MR_API CommandBatch {
 
     // Orders buffer writes across it; only needed on a concurrent encoder.
     void barrier();
+    void copy(const Buffer& src, size_t src_offset, Buffer& dst, size_t dst_offset, size_t bytes);
+    void fill(Buffer& dst, size_t offset, size_t bytes, uint8_t value);
 
     // Submits without blocking.
     void commit();
@@ -138,6 +141,11 @@ class MR_API CommandBatch {
     void check_open() const;
     void encode_locked(const Launch& launch);
     void commit_locked();
+    void end_encoding();
+    void compute();
+    void blit();
+    bool concurrent_;
+    NS::SharedPtr<MTL::BlitCommandEncoder> blit_;
 
     // Declaration order: the encoder is released before its command buffer.
     NS::SharedPtr<MTL::CommandBuffer> command_buffer_;

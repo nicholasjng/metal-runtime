@@ -972,3 +972,26 @@ def test_pool_retains_nested_views(lib):
     lib.mr_release_buffer(other)
     lib.mr_release_buffer(b)
     lib.mr_release_pool(pool)
+
+
+def test_blit_ranges(lib):
+    ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.mr_batch_copy.argtypes = [ptr, ptr, size, ptr, size, size, ptr]
+    lib.mr_batch_fill.argtypes = [ptr, ptr, size, size, ctypes.c_uint8, ptr]
+    buf, batch = ptr(), ptr()
+    assert lib.mr_buffer_alloc(32, ctypes.byref(buf), None) == 0
+    assert lib.mr_batch_create(ctypes.byref(batch), None) == 0
+    try:
+        assert lib.mr_batch_fill(batch, buf, 0, 32, 0, None) == 0
+        assert lib.mr_batch_fill(batch, buf, 4, 8, 42, None) == 0
+        assert lib.mr_batch_copy(batch, buf, 4, buf, 20, 8, None) == 0
+        assert lib.mr_batch_copy(batch, buf, 4, buf, 8, 8, None) == 5
+        assert lib.mr_batch_fill(batch, buf, 31, 2, 0, None) == 5
+        assert lib.mr_batch_wait(batch, None) == 0
+        assert (
+            ctypes.string_at(lib.mr_buffer_contents(buf), 32)
+            == (bytes(4) + bytes([42]) * 8 + bytes(4)) * 2
+        )
+    finally:
+        lib.mr_release_batch(batch)
+        lib.mr_release_buffer(buf)
