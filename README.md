@@ -319,3 +319,11 @@ identical layouts with disjoint lifetimes. Binding allocates storage and
 validates concrete launches. Repeated runs overwrite the same outputs.
 Use separate bindings for independent submissions. Scratch and outputs
 start uninitialized. Fully write them before reading them.
+
+### Submissions
+
+`event = batch.submit()` commits without blocking and retains the batch.
+Use `event.done()`, `event.wait()` or `await event`. The async wait uses
+a worker thread for pending work. Cancellation does not cancel submitted
+GPU work. Read `event.gpu_time` in seconds after waiting. A bound program
+also offers `submit()`. Submit producers first on the single runtime queue.

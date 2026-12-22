@@ -428,6 +428,7 @@ class PyBatch {
         plan.replay(batch_);
     }
 
+    bool done() { return batch_.poll(); }
     void barrier() { batch_.barrier(); }
 
     void commit() {
@@ -850,6 +851,7 @@ DispatchError
         .def("barrier", &PyBatch::barrier,
              "Order buffer writes across a concurrent batch. Meaningless on a "
              "serial (default) batch.")
+        .def("done", &PyBatch::done, "Poll for GPU completion without submitting.")
         .def("commit", &PyBatch::commit, "Close encoding and submit without blocking.")
         .def("wait", &PyBatch::wait,
              R"doc(

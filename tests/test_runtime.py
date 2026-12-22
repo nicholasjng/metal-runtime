@@ -1618,3 +1618,20 @@ def test_symbolic_program_binding_and_replay():
     state.copy_from(np.ones(4, np.float32))
     np.testing.assert_array_equal(bound.run()["next"].to_numpy(), 5)
     np.testing.assert_array_equal(exe(state=mr.Buffer.zeros([4]))["next"].to_numpy(), 4)
+
+
+def test_await_submission_after_batch_release():
+    import asyncio
+
+    async def work():
+        a = mr.Buffer.zeros([4])
+        batch = mr.Batch()
+        batch.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[a])
+        event = batch.submit()
+        del batch
+        await event
+        event.wait()
+        assert event.done() and event.gpu_time is not None
+        np.testing.assert_array_equal(a.to_numpy(), 1)
+
+    asyncio.run(work())

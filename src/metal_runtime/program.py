@@ -5,7 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from metal_runtime._core import Batch, Buffer, Kernel, Plan
+from metal_runtime._core import Buffer, Kernel, Plan
+from metal_runtime.events import Batch, Event
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -161,8 +162,11 @@ class BoundProgram:
     plan: Plan
     outputs: dict[str, Buffer]
 
-    def run(self) -> dict[str, Buffer]:
+    def submit(self) -> Event:
         batch = Batch()
         batch.add_plan(self.plan)
-        batch.wait()
+        return batch.submit()
+
+    def run(self) -> dict[str, Buffer]:
+        self.submit().wait()
         return dict(self.outputs)

@@ -2,7 +2,6 @@ import contextlib
 from collections.abc import Generator
 
 from metal_runtime._core import (
-    Batch,
     Buffer,
     CaptureError,
     CompileError,
@@ -25,6 +24,7 @@ from metal_runtime._core import (
     tune_shape,
     tune_threadgroup,
 )
+from metal_runtime.events import Batch, Event
 from metal_runtime.program import BoundProgram, Executable, Program, Slot
 from metal_runtime.source import (
     DEFAULT_INCLUDES,
@@ -43,6 +43,7 @@ __all__ = [
     "CompileError",
     "DeviceError",
     "DispatchError",
+    "Event",
     "Executable",
     "Fragment",
     "FunctionNotFoundError",

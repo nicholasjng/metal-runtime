@@ -399,6 +399,9 @@ class Batch:
         Order buffer writes across a concurrent batch. Meaningless on a serial (default) batch.
         """
 
+    def done(self) -> bool:
+        """Poll for GPU completion without submitting."""
+
     def commit(self) -> None:
         """Close encoding and submit without blocking."""
 
