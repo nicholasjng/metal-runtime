@@ -285,3 +285,17 @@ to save a solver state. Sizes and offsets are bytes relative to the view.
 Fill repeats one byte. Copy defaults to the remaining source bytes and
 rejects overlap. Both can appear between kernel launches in a serial batch.
 The C equivalents are `mr_batch_fill` and `mr_batch_copy`.
+
+### Native consumers
+
+Set `MetalRuntime_DIR` to the installed package's `cmake` directory,
+call `find_package(MetalRuntime CONFIG REQUIRED)` and link
+`MetalRuntime::C`. Alternatively add its `pkgconfig` directory to
+`PKG_CONFIG_PATH` and use `pkg-config --cflags --libs metal-runtime`.
+The dylib uses `@rpath`. Include its directory in the runtime search path.
+
+Compare the high 16 bits of `mr_abi_version()` with `MR_ABI_VERSION`
+and check the low 16 bits for a sufficient minor version. Check optional
+entry points with `mr_capabilities()`. These calls work before device
+initialization. `MRStatus` carries a stable error category and optional
+allocated detail strings must be freed using `mr_free_error_message`.

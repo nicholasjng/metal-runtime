@@ -18,6 +18,19 @@
 extern "C" {
 #endif
 
+// ABI major in the upper 16 bits, additive minor in the lower 16.
+// Existing descriptor layouts are frozen within one major. New extensible
+// descriptors must start with struct_size and flags. These calls need no GPU.
+#define MR_ABI_VERSION 0x00010000u
+#define MR_CAP_VIEWS (UINT64_C(1) << 0)
+#define MR_CAP_BLIT (UINT64_C(1) << 1)
+#define MR_CAP_PLANS (UINT64_C(1) << 2)
+#define MR_CAP_POOLS (UINT64_C(1) << 3)
+#define MR_CAP_COMPLETION (UINT64_C(1) << 4)
+#define MR_CAP_TUNING (UINT64_C(1) << 5)
+MR_EXPORT uint32_t mr_abi_version(void);
+MR_EXPORT uint64_t mr_capabilities(void);
+
 typedef struct MRLibrary MRLibrary;
 typedef struct MRPipeline MRPipeline;
 typedef struct MRBuffer MRBuffer;

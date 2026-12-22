@@ -64,6 +64,9 @@ set_target_properties(metal_runtime PROPERTIES
   INSTALL_NAME_DIR "@rpath")
 install(TARGETS metal_runtime LIBRARY DESTINATION metal_runtime)
 install(FILES src/c_api.h DESTINATION metal_runtime/include)
+# Relocatable C-only consumer metadata. No metal-cpp headers required.
+install(FILES cmake/metal-runtime.pc DESTINATION metal_runtime/pkgconfig)
+install(FILES cmake/MetalRuntimeConfig.cmake DESTINATION metal_runtime/cmake)
 
 # A plain `cmake -S . -B build` without nanobind still builds metal_runtime.
 find_package(Python 3.11 COMPONENTS Interpreter Development.Module)

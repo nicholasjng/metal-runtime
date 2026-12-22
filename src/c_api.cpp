@@ -108,6 +108,13 @@ bool region_is_mapped_rw(void* start, size_t length) {
 
 }  // namespace
 
+uint32_t mr_abi_version(void) { return MR_ABI_VERSION; }
+
+uint64_t mr_capabilities(void) {
+    return MR_CAP_VIEWS | MR_CAP_BLIT | MR_CAP_PLANS | MR_CAP_POOLS | MR_CAP_COMPLETION |
+           MR_CAP_TUNING;
+}
+
 void mr_free_error_message(char* msg) { std::free(msg); }
 
 MRStatus mr_compile_library(const char* msl_source, size_t msl_source_len, MRMathMode math_mode,
