@@ -5,6 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "buffer.h"
@@ -141,6 +142,8 @@ class MR_API CommandBatch {
     void check_open() const;
     void encode_locked(const Launch& launch);
     void commit_locked();
+    void pin(const Buffer& b);
+    std::unordered_set<MRBuffer*> pinned_;
     void end_encoding();
     void compute();
     void blit();

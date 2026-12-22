@@ -279,6 +279,10 @@ MRStatus mr_buffer_flush_to(MRBuffer* buffer, char** out_err_msg) {
     });
 }
 
+Buffer::Buffer(std::shared_ptr<MRBuffer> pooled) : Buffer(pooled->buffer, 0, pooled->logical_size) {
+    lease_ = std::move(pooled);
+}
+
 struct PoolState {
     std::mutex mutex;
     size_t budget;

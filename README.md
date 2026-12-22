@@ -327,3 +327,8 @@ Use `event.done()`, `event.wait()` or `await event`. The async wait uses
 a worker thread for pending work. Cancellation does not cancel submitted
 GPU work. Read `event.gpu_time` in seconds after waiting. A bound program
 also offers `submit()`. Submit producers first on the single runtime queue.
+
+Use `pool = mr.BufferPool(limit=256 << 20)` and
+`tmp = pool.empty((128, 128))` in Python. The limit covers idle bytes.
+Buffers return automatically once the last view, array, plan and GPU use
+have finished. Use `pool.stats()` to inspect active and retained bytes.

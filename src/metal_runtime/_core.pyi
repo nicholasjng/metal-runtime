@@ -217,6 +217,13 @@ class MathMode(enum.StrEnum):
     FAST = "fast"
     """Metal's default: permits reassociation and flushes denormals."""
 
+class BufferPool:
+    def __init__(self, limit: int) -> None: ...
+    def empty(self, shape: Sequence[int], dtype: str = "float32") -> Buffer:
+        """Acquire uninitialized shared storage. All aliases keep it checked out."""
+
+    def stats(self) -> dict: ...
+
 class Kernel:
     def __init__(
         self,

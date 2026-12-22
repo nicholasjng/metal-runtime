@@ -227,6 +227,15 @@ CommandBatch::CommandBatch(MetalRuntime& rt, bool concurrent)
     concurrent_ = concurrent;
 }
 
+void CommandBatch::pin(const Buffer& b) {
+    const auto& lease = b.lease();
+    if (!lease || pinned_.count(lease.get())) return;
+    // Metal retains the MTLBuffer but cannot see the pool's reuse policy.
+    command_buffer_->addCompletedHandler(
+        [owner = lease](MTL::CommandBuffer*) mutable { owner.reset(); });
+    pinned_.insert(lease.get());
+}
+
 void CommandBatch::end_encoding() {
     if (encoder_) {
         encoder_->endEncoding();
@@ -273,6 +282,8 @@ void CommandBatch::copy(const Buffer& src, size_t from, Buffer& dst, size_t to, 
     if (src.handle() == dst.handle() && std::max(from, to) - std::min(from, to) < bytes)
         throw std::invalid_argument("overlapping Metal buffer copy");
     blit();
+    pin(src);
+    pin(dst);
     blit_->copyFromBuffer(src.handle(), from, dst.handle(), to, bytes);
 }
 
@@ -283,6 +294,7 @@ void CommandBatch::fill(Buffer& dst, size_t offset, size_t bytes, uint8_t value)
         throw std::invalid_argument("fill exceeds buffer bounds");
     if (!bytes) return;
     blit();
+    pin(dst);
     blit_->fillBuffer(dst.handle(), NS::Range::Make(dst.offset() + offset, bytes), value);
 }
 
@@ -316,6 +328,7 @@ void CommandBatch::encode_locked(const Launch& launch) {
     if (launch.buffers.size() >= 8 && buffers_[0] != launch.buffers.front().buffer->handle() &&
         buffers_[1] != launch.buffers[1].buffer->handle()) {
         for (const auto& [buffer, offset] : launch.buffers) {
+            if (buffer->lease()) pin(*buffer);
             buffers_[index] = buffer->handle();
             offsets_[index++] = buffer->offset() + offset;
         }
@@ -324,6 +337,7 @@ void CommandBatch::encode_locked(const Launch& launch) {
         for (const auto& [buffer, relative] : launch.buffers) {
             const size_t offset = buffer->offset() + relative;
             if (buffers_[index] != buffer->handle()) {
+                if (buffer->lease()) pin(*buffer);
                 encoder_->setBuffer(buffer->handle(), offset, index);
                 buffers_[index] = buffer->handle();
             } else if (offset != offsets_[index]) {
@@ -358,6 +372,7 @@ void CommandBatch::encode_locked(const Launch& launch) {
     const Dim3 tg = launch.threadgroup;
     MTL::Size mtl_tg = MTL::Size::Make(tg.x, tg.y, tg.z);
     if (launch.indirect_grid) {
+        pin(*launch.indirect_grid);
         encoder_->dispatchThreadgroups(launch.indirect_grid->handle(),
                                        launch.indirect_grid->offset() + launch.indirect_offset,
                                        mtl_tg);

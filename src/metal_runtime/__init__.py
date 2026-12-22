@@ -3,6 +3,7 @@ from collections.abc import Generator
 
 from metal_runtime._core import (
     Buffer,
+    BufferPool,
     CaptureError,
     CompileError,
     DeviceError,
@@ -38,6 +39,7 @@ __all__ = [
     "Batch",
     "BoundProgram",
     "Buffer",
+    "BufferPool",
     "Capture",
     "CaptureError",
     "CompileError",

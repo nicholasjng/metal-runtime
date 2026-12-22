@@ -1635,3 +1635,27 @@ def test_await_submission_after_batch_release():
         np.testing.assert_array_equal(a.to_numpy(), 1)
 
     asyncio.run(work())
+
+
+def test_python_pool_views_and_async_blits():
+    import gc
+
+    pool = mr.BufferPool(limit=4096)
+    first = pool.empty([1024])
+    view = first.view([8], 32)
+    batch = mr.Batch()
+    batch.fill(view, 1)
+    del first, view
+    gc.collect()
+    assert pool.stats()["active_bytes"] == 4096
+    batch.submit().wait()
+    assert pool.stats()["retained_bytes"] == 4096
+    other = pool.empty([1024])
+    assert pool.stats()["reuses"] == 1
+    alias = other.to_numpy()
+    del other
+    gc.collect()
+    assert pool.stats()["active_bytes"] == 4096
+    del alias
+    gc.collect()
+    assert pool.stats()["retained_bytes"] == 4096

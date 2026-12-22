@@ -37,7 +37,7 @@ Buffer::Buffer(MTL::Device* device, void* external_ptr, size_t size_bytes) : siz
 }
 
 Buffer::Buffer(const Buffer& parent, size_t offset, size_t size_bytes)
-    : buffer_(parent.buffer_), size_(size_bytes) {
+    : buffer_(parent.buffer_), size_(size_bytes), lease_(parent.lease_) {
     if (offset > parent.size_ || size_bytes > parent.size_ - offset)
         throw std::invalid_argument("buffer view exceeds parent bounds");
     offset_ = parent.offset_ + offset;

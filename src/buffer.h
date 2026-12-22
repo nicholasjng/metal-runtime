@@ -1,5 +1,7 @@
 #pragma once
 #include <cstddef>
+#include <memory>
+struct MRBuffer;
 
 #include "export.h"
 #include "ns_ptr.h"
@@ -20,6 +22,8 @@ class MR_API Buffer {
 
     // Bounded contiguous alias of the same Metal resource.
     Buffer(const Buffer& parent, size_t offset, size_t size_bytes);
+    explicit Buffer(std::shared_ptr<MRBuffer> pooled);
+    const auto& lease() const { return lease_; }
     size_t offset() const { return offset_; }
     ~Buffer();
     Buffer(Buffer&& other) noexcept;
@@ -36,4 +40,5 @@ class MR_API Buffer {
     NS::SharedPtr<MTL::Buffer> buffer_;
     size_t size_ = 0;
     size_t offset_ = 0;
+    std::shared_ptr<MRBuffer> lease_;
 };

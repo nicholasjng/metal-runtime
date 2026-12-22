@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "buffer.h"
+#include "c_api.h"
 #include "dispatch.h"
 #include "dtype.h"
 #include "errors.h"
@@ -140,6 +141,16 @@ class PyBuffer {
         : PyBuffer(std::vector<size_t>(array.shape_ptr(), array.shape_ptr() + array.ndim()),
                    resolve_dtype(array, dtype), /*zero_fill=*/false) {
         std::memcpy(buffer_.contents(), array.data(), array.nbytes());
+    }
+
+    static PyBuffer pooled(MRPool* pool, std::vector<size_t> shape, const std::string& dtype) {
+        auto dt = dtype_from_name(dtype);
+        size_t bytes = checked_byte_count(checked_element_count(shape), dt);
+        MRBuffer* b = nullptr;
+        if (mr_pool_acquire(pool, bytes, &b, nullptr) != MR_OK)
+            throw AllocationError("could not acquire pooled Metal buffer");
+        return PyBuffer(std::move(shape), dt,
+                        Buffer(std::shared_ptr<MRBuffer>(b, mr_release_buffer)));
     }
 
     static PyBuffer zeros(std::vector<size_t> shape, const std::string& dtype) {
@@ -272,6 +283,32 @@ FunctionConstants parse_constants(const nb::dict& constants) {
               [](const FunctionConstant& a, const FunctionConstant& b) { return a.name < b.name; });
     return out;
 }
+
+class PyPool {
+    MRPool* pool_ = nullptr;
+
+   public:
+    explicit PyPool(size_t limit) {
+        if (mr_pool_create(limit, &pool_, nullptr) != MR_OK)
+            throw AllocationError("could not create pool");
+    }
+    PyPool(const PyPool&) = delete;
+    ~PyPool() { mr_release_pool(pool_); }
+    PyBuffer empty(std::vector<size_t> shape, const std::string& dtype) {
+        return PyBuffer::pooled(pool_, std::move(shape), dtype);
+    }
+    nb::dict stats() const {
+        MRPoolStats s{};
+        if (mr_pool_stats(pool_, &s, nullptr) != MR_OK) throw DispatchError("pool stats failed");
+        nb::dict out;
+        out["allocations"] = s.allocations;
+        out["reuses"] = s.reuses;
+        out["active_bytes"] = s.active_bytes;
+        out["peak_active_bytes"] = s.peak_active_bytes;
+        out["retained_bytes"] = s.retained_bytes;
+        return out;
+    }
+};
 
 class PyKernel {
    public:
@@ -697,6 +734,11 @@ TypeError
         .str_value("FAST", MathMode::Fast, "fast",
                    "Metal's default: permits reassociation and flushes denormals.");
 
+    nb::class_<PyPool>(m, "BufferPool")
+        .def(nb::init<size_t>(), "limit"_a)
+        .def("empty", &PyPool::empty, "shape"_a, "dtype"_a = "float32",
+             "Acquire uninitialized shared storage. All aliases keep it checked out.")
+        .def("stats", &PyPool::stats);
     nb::class_<PyKernel>(m, "Kernel")
         .def(nb::init<const std::string&, const std::string&, MathMode,
                       const std::map<std::string, std::string>&, const nb::dict&>(),
