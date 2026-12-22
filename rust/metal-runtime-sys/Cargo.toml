@@ -1,0 +1,9 @@
+[package]
+name = "metal-runtime-sys"
+version = "0.1.0"
+edition = "2024"
+links = "metal_runtime"
+publish = false
+
+[build-dependencies]
+bindgen = "0.73"

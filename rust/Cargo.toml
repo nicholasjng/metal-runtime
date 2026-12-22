@@ -1,0 +1,3 @@
+[workspace]
+members = ["metal-runtime", "metal-runtime-sys"]
+resolver = "2"
