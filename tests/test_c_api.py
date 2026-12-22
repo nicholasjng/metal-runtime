@@ -181,9 +181,7 @@ def _compile(lib, source: bytes, math_mode: int = MR_MATH_MODE_FAST):
 def _get_pipeline(lib, library, function_name: bytes):
     err = ctypes.c_char_p()
     pipeline = ctypes.c_void_p()
-    status = lib.mr_get_pipeline(
-        library, function_name, ctypes.byref(pipeline), ctypes.byref(err)
-    )
+    status = lib.mr_get_pipeline(library, function_name, ctypes.byref(pipeline), ctypes.byref(err))
     return status, pipeline, err
 
 
@@ -261,9 +259,7 @@ def test_pipeline_info_reports_the_simdgroup_width_and_kernel_limits(lib):
     kernel = mr.Kernel(source.decode(), "staged")
     assert info.thread_execution_width == kernel.thread_execution_width
     assert info.max_threads_per_threadgroup == kernel.max_threads_per_threadgroup
-    assert (
-        info.static_threadgroup_memory_length == kernel.static_threadgroup_memory_length
-    )
+    assert info.static_threadgroup_memory_length == kernel.static_threadgroup_memory_length
     assert info.static_threadgroup_memory_length >= 64 * 4
 
     status = lib.mr_pipeline_info(None, ctypes.byref(info), ctypes.byref(err))
@@ -292,9 +288,7 @@ def test_compile_and_dispatch_round_trip_with_a_misaligned_buffer(lib):
 
     err = ctypes.c_char_p()
     buffer = ctypes.c_void_p()
-    status = lib.mr_wrap_buffer(
-        ptr, array.nbytes, ctypes.byref(buffer), ctypes.byref(err)
-    )
+    status = lib.mr_wrap_buffer(ptr, array.nbytes, ctypes.byref(buffer), ctypes.byref(err))
     assert status == MR_OK, err.value
 
     status, err = _dispatch_add_one(lib, pipeline, buffer, 16)
@@ -334,9 +328,7 @@ def test_dispatch_writes_are_visible_without_flush_for_a_page_rounded_buffer(lib
 
     err = ctypes.c_char_p()
     buffer = ctypes.c_void_p()
-    status = lib.mr_wrap_buffer(
-        ptr, array.nbytes, ctypes.byref(buffer), ctypes.byref(err)
-    )
+    status = lib.mr_wrap_buffer(ptr, array.nbytes, ctypes.byref(buffer), ctypes.byref(err))
     assert status == MR_OK, err.value
 
     status, err = _dispatch_add_one(lib, pipeline, buffer, n)
@@ -485,9 +477,7 @@ def test_concurrent_dispatch_against_one_shared_pipeline_does_not_corrupt(lib):
 
                 expect = np.arange(n, dtype=np.float32) + 1.0
                 if not np.array_equal(array, expect):
-                    raise AssertionError(
-                        f"tid={tid} it={it}: got {array[:5]}, want {expect[:5]}"
-                    )
+                    raise AssertionError(f"tid={tid} it={it}: got {array[:5]}, want {expect[:5]}")
 
                 lib.mr_release_buffer(buffer)
                 lib.mr_release_pipeline(pipeline)
@@ -592,9 +582,7 @@ def test_dispatch_rejects_offsets_outside_logical_wrapping(lib, async_dispatch, 
             assert status == 5, err.value
             assert b"logical buffer of 4 bytes" in err.value
             assert not batch.value
-            np.testing.assert_array_equal(
-                data, np.full(data.shape, 10, dtype=np.float32)
-            )
+            np.testing.assert_array_equal(data, np.full(data.shape, 10, dtype=np.float32))
             lib.mr_free_error_message(err)
             err = ctypes.c_char_p()
             # Offset zero remains valid after the rejected launch.
@@ -612,7 +600,7 @@ def test_dispatch_rejects_offsets_outside_logical_wrapping(lib, async_dispatch, 
 
 
 @pytest.mark.parametrize(
-    "ptr, size", [(1, 2**64 - 1), (2**64 - 16, 32), (2**64 - mmap.PAGESIZE, 1)]
+    ("ptr", "size"), [(1, 2**64 - 1), (2**64 - 16, 32), (2**64 - mmap.PAGESIZE, 1)]
 )
 def test_wrap_rejects_unrepresentable_memory_ranges(lib, ptr, size):
     buffer = ctypes.c_void_p()
@@ -676,15 +664,11 @@ def test_batch_add_encodes_many_launches_into_one_command_buffer(lib):
 
     batch = ctypes.c_void_p()
     err = ctypes.c_char_p()
-    assert lib.mr_batch_create(ctypes.byref(batch), ctypes.byref(err)) == MR_OK, (
-        err.value
-    )
+    assert lib.mr_batch_create(ctypes.byref(batch), ctypes.byref(err)) == MR_OK, err.value
     for launch_index in range(n_launches):
         offsets_arr[0] = launch_index * n_per_launch * 4
         err = ctypes.c_char_p()
-        assert (
-            lib.mr_batch_add(batch, ctypes.byref(desc), ctypes.byref(err)) == MR_OK
-        ), err.value
+        assert lib.mr_batch_add(batch, ctypes.byref(desc), ctypes.byref(err)) == MR_OK, err.value
     err = ctypes.c_char_p()
     assert lib.mr_batch_commit(batch, ctypes.byref(err)) == MR_OK, err.value
     err = ctypes.c_char_p()
@@ -784,10 +768,7 @@ def test_plan_validates_before_encoding_and_rebinds(lib):
             MRBindings(buffers, (size * 1)(32), 1, scalars, 1),
         )
         assert lib.mr_batch_create(ctypes.byref(batch), None) == MR_OK
-        assert (
-            lib.mr_batch_add_plan(batch, plan, args, 2, None)
-            == MR_ERROR_INVALID_ARGUMENT
-        )
+        assert lib.mr_batch_add_plan(batch, plan, args, 2, None) == MR_ERROR_INVALID_ARGUMENT
         args[1].buffer_offsets[0] = 16
         assert lib.mr_batch_add_plan(batch, plan, args, 2, None) == MR_OK
         value.value = 3
@@ -817,15 +798,9 @@ def test_pool_arena_and_completion(lib):
     assert lib.mr_pool_create(512, ctypes.byref(pool), None) == 0
     assert lib.mr_pool_acquire(pool, 400, ctypes.byref(buf), None) == 0
     pos, off = size(3), size()
-    assert (
-        lib.mr_arena_reserve(buf, 32, 16, ctypes.byref(pos), ctypes.byref(off), None)
-        == 0
-    )
+    assert lib.mr_arena_reserve(buf, 32, 16, ctypes.byref(pos), ctypes.byref(off), None) == 0
     assert (pos.value, off.value) == (48, 16)
-    assert (
-        lib.mr_arena_reserve(buf, 353, 16, ctypes.byref(pos), ctypes.byref(off), None)
-        == 5
-    )
+    assert lib.mr_arena_reserve(buf, 353, 16, ctypes.byref(pos), ctypes.byref(off), None) == 5
     assert pos.value == 48
     assert lib.mr_batch_create(ctypes.byref(batch), None) == 0
     assert lib.mr_batch_recycle(batch, buf, None) == 0

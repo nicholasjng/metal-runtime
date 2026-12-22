@@ -3,7 +3,7 @@
 Dispatch rows use `use_real_time`: GPU waits block without consuming CPU
 time, so Google Benchmark's CPU-time default would misreport them.
 
-Run with `uv run mew run`, filtered via
+Run with `uv run --no-sync mew run`, filtered via
 `--tag dispatch|compile|memory|shape|consumer`.
 """
 
@@ -290,11 +290,7 @@ kernel void withscalars({", ".join(params)}) {{
 
 
 @mew.parametrize(
-    [
-        {"iters": i, "part": p}
-        for i in (0, 200, 2000, 8000)
-        for p in ("wall", "gpu", "gap")
-    ],
+    [{"iters": i, "part": p} for i in (0, 200, 2000, 8000) for p in ("wall", "gpu", "gap")],
     ids=[f"{i}iters_{p}" for i in (0, 200, 2000, 8000) for p in ("wall", "gpu", "gap")],
     tags="consumer",
     use_manual_time=True,
@@ -330,9 +326,7 @@ def bench_overhead_vs_work(state: mew.State, iters: int, part: str) -> None:
         if gpu is None:
             state.skip_with_error("gpu_time unavailable after wait()")
             return
-        state.set_iteration_time(
-            {"wall": wall, "gpu": gpu, "gap": max(wall - gpu, 0.0)}[part]
-        )
+        state.set_iteration_time({"wall": wall, "gpu": gpu, "gap": max(wall - gpu, 0.0)}[part])
 
 
 @mew.parametrize(
@@ -424,9 +418,7 @@ def bench_consumer_output(state: mew.State, reuse: bool) -> None:
     inputs = [mr.Buffer(a) for a in _QKV]
     held = mr.Buffer.empty(list(PALLADIUM_SHAPE), dtype="float32")
     for _ in state:
-        output = (
-            held if reuse else mr.Buffer.empty(list(PALLADIUM_SHAPE), dtype="float32")
-        )
+        output = held if reuse else mr.Buffer.empty(list(PALLADIUM_SHAPE), dtype="float32")
         batch = mr.Batch()
         batch.add(
             kernel,

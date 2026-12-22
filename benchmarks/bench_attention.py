@@ -14,7 +14,7 @@ GPU they invert, one sequential pass putting `blocked8` at 1206us of device
 time against `rowwise`'s 963us, the reverse of the rested ordering. Compare
 with
 
-    uv run mew run --tag attention -k bench_attention_gpu \\
+    uv run --no-sync mew run --tag attention -k bench_attention_gpu \\
         --repetitions 7 --random-interleaving
 
 and read the medians. Prefer the `_gpu` rows: they exclude the ~130us
@@ -170,10 +170,7 @@ BLOCK_SIZES = (2, 4, 8, 16, 32)
 
 _VARIANTS: dict[str, tuple[str, int]] = {
     "rowwise": (_ROWWISE, SEQ_LEN * SIMD_WIDTH),
-    **{
-        f"blocked{bq}": (_blocked_source(bq), (SEQ_LEN // bq) * SIMD_WIDTH)
-        for bq in BLOCK_SIZES
-    },
+    **{f"blocked{bq}": (_blocked_source(bq), (SEQ_LEN // bq) * SIMD_WIDTH) for bq in BLOCK_SIZES},
 }
 
 # 2 matmuls, 2 flops each, over seq x seq x head_dim.

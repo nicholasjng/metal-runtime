@@ -11,9 +11,7 @@ lib = c.CDLL(str(Path(c_api.library_dir()) / "libmetal_runtime.dylib"))
 ptr, size = c.c_void_p, c.c_size_t
 
 
-@mew.parametrize(
-    [{"pooled": p} for p in (False, True)], ids=["fresh", "pool"], use_real_time=True
-)
+@mew.parametrize([{"pooled": p} for p in (False, True)], ids=["fresh", "pool"], use_real_time=True)
 def bench_scratch(state: mew.State, pooled: bool) -> None:
     lib.mr_buffer_alloc.argtypes = [size, ptr, ptr]
     lib.mr_release_buffer.argtypes = [ptr]
@@ -54,9 +52,7 @@ def bench_compile_c(state: mew.State) -> None:
         lib.mr_release_library(library)
 
 
-@mew.parametrize(
-    [{"plan": p} for p in (False, True)], ids=["ordinary", "plan"], use_real_time=True
-)
+@mew.parametrize([{"plan": p} for p in (False, True)], ids=["ordinary", "plan"], use_real_time=True)
 def bench_plan(state: mew.State, plan: bool) -> None:
     import metal_runtime as mr
 
@@ -120,11 +116,7 @@ def bench_plan_buffers(state: mew.State, changing: bool) -> None:
 
 
 @mew.parametrize(
-    [
-        {"rank": r, "mode": m}
-        for r in (2, 3)
-        for m in ("default", "tuned", "lookup", "search")
-    ],
+    [{"rank": r, "mode": m} for r in (2, 3) for m in ("default", "tuned", "lookup", "search")],
     ids=[f"{r}d-{m}" for r in (2, 3) for m in ("default", "tuned", "lookup", "search")],
     use_real_time=True,
 )

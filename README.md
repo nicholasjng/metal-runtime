@@ -35,9 +35,10 @@ print(buffer.to_numpy())  # [1. 2. 3. ... 16.]
 **Buffers.** `mr.Buffer(array)` uploads a C-contiguous host array (`bool`,
 `int8`-`int64`, `uint8`-`uint64`, `float16`, `float32`, `bfloat16`; `float64`
 is rejected). `.to_numpy()` reads back a live view of the same unified
-memory, and buffers also export through DLPack. A `dtype=` argument on
-either side relabels bytes instead of converting them, which is how types
-NumPy can't hand across on its own (`ml_dtypes.bfloat16`) get through.
+memory. Buffers also export through DLPack. The optional `dtype` argument
+reinterprets bytes without converting values. If your NumPy installation
+cannot export `ml_dtypes.bfloat16`, pass `array.view(np.uint16)` with
+`dtype="bfloat16"`.
 
 **Scalars.** Non-array kernel arguments go in `scalars`, bound after
 `buffers`, and are checked against the kernel's declared width:
@@ -146,8 +147,9 @@ metal-runtime = { git = "https://github.com/nicholasjng/metal-runtime" }
 $ uv add metal-runtime
 ```
 
-Requires macOS with a Metal-capable GPU and Python 3.11+. The C++ extension
-is compiled via CMake + nanobind on install; there's no pre-built wheel yet.
+Requires macOS with a Metal-capable GPU and Python 3.11+. Source builds
+use CMake, nanobind and a C++20 compiler. C clients need only the installed
+header and shared library.
 
 Apple Silicon is the tested target. Older GPUs without non-uniform
 threadgroup support fall back to a dispatch path requiring `grid` to divide
@@ -155,22 +157,28 @@ evenly by `threadgroup`.
 
 ## Development
 
-Package builds use standard build isolation. Configure a stable compilation
-database for clangd after installing the development dependencies:
+Install the development tools and test dependencies once, then run the checks
+in that environment. Repeat the sync after dependency or interpreter changes.
 
 ```console
-$ uv sync
-$ uv run --no-sync python scripts/configure-clangd.py
+$ uv sync --locked --group test
+$ uv run --no-sync pytest
+$ uvx prek run --all-files
 ```
 
-The database is copied from `build/clangd` to the repository root and refers
-to nanobind in the project environment. Use the
-`update_metal_runtime_core_stub` or `check_metal_runtime_core_stub` target in
-that build tree after changing the native API.
+For benchmarks, include `--group bench` in the sync command and run
+`uv run --no-sync mew run`.
 
-## License
+The `core-stub` hook builds the extension in `build/clangd` and refreshes
+`src/metal_runtime/_core.pyi`. Review and stage any changes. To regenerate
+manually, run `scripts/update-stub.sh`. To verify without updating, run
+`cmake --build build/clangd --target check_metal_runtime_core_stub`.
 
-This project is licensed under the Apache-2.0 license.
+Run `uv run --no-sync python scripts/configure-clangd.py` to refresh
+`compile_commands.json` after moving the checkout or changing interpreters.
+Wheel builds ship the checked-in stub and leave the source tree alone.
+
+## Runtime APIs
 
 ### Replaying a C launch sequence
 
@@ -375,3 +383,7 @@ and a pipeline with its matching binding reflection using
 `mr_metal_import_pipeline`. `mr_metal_encode` opens and closes one compute
 pass on the caller's command buffer. The caller owns synchronization,
 submission, error checks and resource lifetimes. See `tests/interop.m`.
+
+## License
+
+This project is licensed under the Apache-2.0 license.

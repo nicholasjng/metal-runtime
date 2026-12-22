@@ -46,9 +46,7 @@ class Profile:
     def submit(self, batch: Batch, start: float | None = None) -> Event:
         commit = time.perf_counter()
         batch.commit()
-        record = Record(
-            batch, commit if start is None else start, commit, time.perf_counter()
-        )
+        record = Record(batch, commit if start is None else start, commit, time.perf_counter())
         self.records.append(record)
         event = Event(batch)
         event._record = record

@@ -48,10 +48,25 @@ typing = [
 default-groups = ["bench", "build", "test", "typing"]
 
 [tool.ruff]
+line-length = 100
+target-version = "py311"
 extend-exclude = ["ext"]
 
+[tool.ruff.lint]
+extend-select = [
+    "B", "C4", "E501", "FURB", "I", "PERF", "PGH", "PIE", "PT", "PYI", "RET", "RUF", "SIM", "UP",
+]
+ignore = [
+    "PT018",  # Keep related checks in one assertion.
+    "RUF001", "RUF003",  # Mathematical symbols in prose.
+]
+
+[tool.ruff.lint.isort]
+combine-as-imports = true
+
 [tool.ruff.lint.per-file-ignores]
-"src/metal_runtime/_core.pyi" = ["C408"]  # dict(...) literals
+# nanobind emits ndarray metadata, enum defaults and API docstrings.
+"_core.pyi" = ["C408", "PYI011", "PYI021"]
 
 [tool.ty.src]
-include = ["src", "tests"]
+include = ["src", "tests", "scripts"]

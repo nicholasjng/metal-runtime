@@ -36,7 +36,7 @@ def _shape(shape: int | Sequence[int]) -> tuple[int, ...]:
 
 
 class Program:
-    """Describe a serial sequence. Slots belong to one program."""
+    """Declare a serial kernel sequence with named inputs and outputs."""
 
     def __init__(self) -> None:
         self._slots: dict[str, Slot] = {}
@@ -57,9 +57,7 @@ class Program:
     ) -> Slot:
         return self._slot(name, "input", shape, dtype)
 
-    def output(
-        self, name: str, shape: int | Sequence[int], dtype: str = "float32"
-    ) -> Slot:
+    def output(self, name: str, shape: int | Sequence[int], dtype: str = "float32") -> Slot:
         return self._slot(name, "output", shape, dtype)
 
     def scratch(self, shape: int | Sequence[int], dtype: str = "float32") -> Slot:
@@ -87,6 +85,7 @@ class Program:
         )
 
     def compile(self) -> Executable:
+        """Check slot usage and plan scratch reuse for disjoint lifetimes."""
         if not self._steps:
             raise ValueError("empty program")
         used = {slot for step in self._steps for slot in step.buffers}
@@ -122,6 +121,7 @@ class Executable:
                 active[owner] = last[slot]
 
     def bind(self, **inputs: Buffer) -> BoundProgram:
+        """Bind named inputs, allocate scratch and outputs, and validate each launch."""
         if inputs.keys() != self._inputs:
             raise ValueError(f"expected input slots {sorted(self._inputs)}")
         storage: dict[Slot, Buffer] = {}
@@ -129,11 +129,8 @@ class Executable:
         for slot in self._slots:
             if slot.kind == "input":
                 buf = inputs[slot.name]
-                if (
-                    slot.shape is not None
-                    and buf.shape != slot.shape
-                    or slot.dtype is not None
-                    and buf.dtype != slot.dtype
+                if (slot.shape is not None and buf.shape != slot.shape) or (
+                    slot.dtype is not None and buf.dtype != slot.dtype
                 ):
                     raise ValueError(f"incompatible input {slot.name}")
                 storage[slot] = buf
@@ -159,6 +156,8 @@ class Executable:
 
 @dataclass(frozen=True)
 class BoundProgram:
+    """A reusable plan whose outputs are overwritten on each run."""
+
     plan: Plan
     outputs: dict[str, Buffer]
 
@@ -174,5 +173,6 @@ class BoundProgram:
         return batch.submit()
 
     def run(self) -> dict[str, Buffer]:
+        """Wait for completion and return the output buffers by name."""
         self.submit().wait()
         return dict(self.outputs)

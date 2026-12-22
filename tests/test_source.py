@@ -26,7 +26,7 @@ def test_assemble_escapes_labels():
 
 
 def test_default_includes_are_metal_stdlib():
-    assert mr.DEFAULT_INCLUDES == mr.Fragment("includes", "#include <metal_stdlib>")
+    assert mr.Fragment("includes", "#include <metal_stdlib>") == mr.DEFAULT_INCLUDES
 
 
 def test_kernel_compiles_and_runs_with_default_includes():

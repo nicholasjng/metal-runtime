@@ -288,9 +288,7 @@ def test_bfloat16_survives_a_uint16_round_trip():
 
 
 def test_ml_dtypes_bfloat16_interop():
-    """ml_dtypes arrays cross the boundary as their uint16 view: NumPy exports
-    them through neither DLPack nor the buffer protocol, so nanobind can't see
-    them directly. The relabelling is what makes the kernel side honest."""
+    """A uint16 view preserves bfloat16 bits even without native DLPack export."""
     ml_dtypes = pytest.importorskip("ml_dtypes")
 
     source = """
@@ -306,15 +304,21 @@ def test_ml_dtypes_bfloat16_interop():
     mr.run(mr.Kernel(source, "dbl"), grid=4, buffers=[buffer])
 
     result = buffer.to_numpy(dtype="uint16").view(ml_dtypes.bfloat16)
-    assert np.array_equal(result, array * ml_dtypes.bfloat16(2))
+    np.testing.assert_array_equal(result.astype(np.float32), [2.0, 5.0, -7.5, 200.0])
 
 
-def test_ml_dtypes_arrays_are_rejected_without_a_view():
-    """Documents the upstream limitation rather than pretending it's ours: the
-    failure is NumPy refusing to export, before nanobind gets a pointer."""
+def test_bfloat16_upload_follows_dlpack_support():
     ml_dtypes = pytest.importorskip("ml_dtypes")
-    with pytest.raises(TypeError):
-        mr.Buffer(np.arange(4, dtype=ml_dtypes.bfloat16))
+    array = np.arange(4, dtype=ml_dtypes.bfloat16)
+    try:
+        array.__dlpack__()
+    except (BufferError, TypeError):
+        with pytest.raises(TypeError):
+            mr.Buffer(array)
+    else:
+        buffer = mr.Buffer(array)
+        assert buffer.dtype == "bfloat16"
+        np.testing.assert_array_equal(buffer.to_numpy(dtype="uint16"), array.view(np.uint16))
 
 
 def test_empty_array_allocates():
@@ -353,9 +357,7 @@ def test_two_dimensional_grid():
         buffers=[out],
         scalars=[np.uint32(4)],
     )
-    expected = np.array(
-        [[y * 100 + x for x in range(4)] for y in range(3)], dtype=np.float32
-    )
+    expected = np.array([[y * 100 + x for x in range(4)] for y in range(3)], dtype=np.float32)
     assert np.array_equal(out.to_numpy(), expected)
 
 
@@ -482,9 +484,13 @@ def test_batch_is_discarded_when_the_body_raises():
     buffer = mr.Buffer.zeros([4])
     kernel = mr.Kernel(_ADD_ONE_SOURCE, "add_one")
 
-    with pytest.raises(ValueError), mr.Batch() as batch:
-        batch.add(kernel, grid=4, buffers=[buffer])
-        raise ValueError("boom")
+    def encode_then_fail():
+        with mr.Batch() as batch:
+            batch.add(kernel, grid=4, buffers=[buffer])
+            raise ValueError("boom")
+
+    with pytest.raises(ValueError, match="boom"):
+        encode_then_fail()
 
     assert np.array_equal(buffer.to_numpy(), np.zeros(4, dtype=np.float32))
 
@@ -512,7 +518,7 @@ def test_batch_wait_is_idempotent():
 def test_batch_discarded_by_an_exception_rejects_later_use():
     kernel = mr.Kernel(_ADD_ONE_SOURCE, "add_one")
     buffer = mr.Buffer.zeros([4])
-    with pytest.raises(ValueError), mr.Batch() as batch:
+    with pytest.raises(ValueError, match="boom"), mr.Batch() as batch:
         raise ValueError("boom")
 
     for use in (
@@ -528,9 +534,7 @@ def test_batch_discarded_by_an_exception_rejects_later_use():
 def _run_isolated(script: str) -> None:
     """Runs `script` in a fresh process: queue-limit tests must not count other
     tests' batches, and a regression must time out rather than hang the suite."""
-    subprocess.run(
-        [sys.executable, "-c", textwrap.dedent(script)], check=True, timeout=30
-    )
+    subprocess.run([sys.executable, "-c", textwrap.dedent(script)], check=True, timeout=30)
 
 
 def test_batches_discarded_by_exceptions_free_their_queue_slots():
@@ -784,7 +788,7 @@ def test_float64_scalar_is_rejected_rather_than_misread():
     """setBytes is untyped, so a float64 would silently bind as garbage."""
     kernel = mr.Kernel(_AXPY_SOURCE, "axpy")
     y = mr.Buffer.zeros([4])
-    with pytest.raises(ValueError, match="float64.*numpy.float32"):
+    with pytest.raises(ValueError, match=r"float64.*numpy\.float32"):
         mr.run(
             kernel,
             grid=4,
@@ -924,7 +928,7 @@ def test_function_constants_accept_numpy_scalars_for_exact_widths():
 
 def test_missing_required_constant_is_a_compile_error():
     """Metal wouldn't fail this; the kernel would run with an undefined N."""
-    with pytest.raises(mr.CompileError, match="'N'.*not set"):
+    with pytest.raises(mr.CompileError, match=r"'N'.*not set"):
         mr.Kernel(_CONSTANTS_SOURCE, "scaled", constants={"SCALE": 1.0})
 
 
@@ -957,7 +961,7 @@ def test_plain_python_values_coerce_to_the_declared_types():
 
 
 def test_exact_numpy_width_must_match_the_declaration():
-    with pytest.raises(mr.CompileError, match="declared as 'uint'.*'int32' scalar"):
+    with pytest.raises(mr.CompileError, match=r"declared as 'uint'.*'int32' scalar"):
         mr.Kernel(
             _CONSTANTS_SOURCE,
             "scaled",
@@ -1000,15 +1004,13 @@ kernel void report_big(device ulong* buf [[buffer(0)]]) {
 def test_numpy_uint64_past_int64_max_specializes_a_ulong_constant():
     big = 2**64 - 1
     buffer = mr.Buffer.zeros([1], dtype="uint64")
-    kernel = mr.Kernel(
-        _ULONG_CONSTANT_SOURCE, "report_big", constants={"BIG": np.uint64(big)}
-    )
+    kernel = mr.Kernel(_ULONG_CONSTANT_SOURCE, "report_big", constants={"BIG": np.uint64(big)})
     mr.run(kernel, grid=1, buffers=[buffer])
     assert buffer.to_numpy()[0] == big
 
 
 def test_python_int_past_int64_max_points_at_numpy_uint64():
-    with pytest.raises(ValueError, match="numpy.uint64"):
+    with pytest.raises(ValueError, match=r"numpy\.uint64"):
         mr.Kernel(_ULONG_CONSTANT_SOURCE, "report_big", constants={"BIG": 2**64 - 1})
 
 
@@ -1131,9 +1133,7 @@ def test_two_batches_in_flight():
 
 def test_add_after_commit_is_rejected():
     batch = mr.Batch()
-    batch.add(
-        mr.Kernel(_ADD_ONE_SOURCE, "add_one"), grid=4, buffers=[mr.Buffer.zeros([4])]
-    )
+    batch.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), grid=4, buffers=[mr.Buffer.zeros([4])])
     batch.commit()
     with pytest.raises(mr.DispatchError):
         batch.add(
@@ -1349,9 +1349,7 @@ def test_threadgroup_memory_cannot_overflow(lengths):
     kernel = mr.Kernel(_FILL_TID_SOURCE, "fill_tid")
     batch = mr.Batch()
     with pytest.raises(ValueError, match="threadgroup memory"):
-        batch.add(
-            kernel, grid=1, buffers=[mr.Buffer.zeros([1])], threadgroup_memory=lengths
-        )
+        batch.add(kernel, grid=1, buffers=[mr.Buffer.zeros([1])], threadgroup_memory=lengths)
 
 
 def test_threadgroup_memory_checks_aggregate_rounded_budget():
@@ -1464,7 +1462,7 @@ def test_tune_threadgroup_replay_safe():
     width = mr.tune_threadgroup(kernel, 1024, buffers=[out], scalars=[np.uint32(7)])
     assert 0 < width <= min(1024, kernel.max_threads_per_threadgroup)
     np.testing.assert_array_equal(out.to_numpy(), np.arange(1024) + 7)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="bindings were provided"):
         mr.tune_threadgroup(kernel, 1024, buffers=[out])
 
 
@@ -1498,16 +1496,14 @@ def test_python_plan_replays_and_keeps_arrays_alive():
     y = mr.Buffer.zeros([4])
     a = np.array([2], dtype=np.float32)
     plan = mr.Plan()
-    plan.add(
-        mr.Kernel(_AXPY_SOURCE, "axpy"), 4, buffers=[y, x], scalars=[a, np.uint32(4)]
-    )
+    plan.add(mr.Kernel(_AXPY_SOURCE, "axpy"), 4, buffers=[y, x], scalars=[a, np.uint32(4)])
     plan.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[y])
     del x
     batch = mr.Batch()
     batch.add_plan(plan)
     a[0] = 3
     batch.add_plan(plan)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="already replayed"):
         plan.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[y])
     del plan
     batch.wait()
@@ -1560,9 +1556,9 @@ def test_nested_buffer_views():
     view = mid.view((4,), offset=16)
     mr.run(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[view])
     np.testing.assert_array_equal(root.to_numpy()[8:12], [9, 10, 11, 12])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="exceeds parent bounds"):
         mid.view((5,), offset=16)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="aligned"):
         view.view((1,), offset=1)
     bits = view.view((4,), dtype="uint32").to_numpy()
     del root, mid
@@ -1584,9 +1580,9 @@ def test_interleaved_copy_fill_and_compute():
     batch.add(kernel, 4, buffers=[first])
     batch.copy(first, arena, size=8, src_offset=8, dst_offset=32)
     batch.fill(arena.view([16], 32, "uint8"), 7, offset=8)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="overlapping"):
         batch.copy(first, arena, size=12, dst_offset=4)
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="fill exceeds"):
         batch.fill(first, 0, size=17)
     batch.wait()
     np.testing.assert_array_equal(arena.to_numpy()[:10], [1, 1, 2, 2, 1, 1, 1, 1, 2, 2])
@@ -1610,7 +1606,7 @@ def test_symbolic_program_binding_and_replay():
     for left, right in [(x, a), (a, b), (b, c), (c, y)]:
         p.add(k, 4, [left, right])
     exe = p.compile()
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="incompatible input"):
         exe.bind(state=mr.Buffer.zeros([3]))
     state = mr.Buffer.zeros([4])
     bound = exe.bind(state=state)

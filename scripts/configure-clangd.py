@@ -19,6 +19,7 @@ def main() -> None:
     subprocess.run(
         [
             "cmake",
+            "--fresh",
             "-S",
             str(ROOT),
             "-B",
