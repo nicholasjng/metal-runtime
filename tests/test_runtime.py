@@ -82,7 +82,7 @@ def test_device_info_reports_capabilities():
 def test_buffer_roundtrip():
     array = np.arange(16, dtype=np.float32)
     buffer = mr.Buffer(array)
-    assert np.array_equal(buffer.to_numpy(), array)
+    np.testing.assert_array_equal(buffer.to_numpy(), array, strict=True)
 
 
 def test_dispatch_add_one_kernel():
@@ -92,12 +92,16 @@ def test_dispatch_add_one_kernel():
 
     mr.run(kernel, grid=16, threadgroup=16, buffers=[buffer])
 
-    assert np.allclose(buffer.to_numpy(), array + 1.0)
+    np.testing.assert_allclose(
+        buffer.to_numpy(), array + 1.0, rtol=1e-5, atol=1e-8, equal_nan=False, strict=True
+    )
 
 
 def test_zeros_allocates_without_upload():
     buffer = mr.Buffer.zeros([4, 3])
-    assert np.array_equal(buffer.to_numpy(), np.zeros((4, 3), dtype=np.float32))
+    np.testing.assert_array_equal(
+        buffer.to_numpy(), np.zeros((4, 3), dtype=np.float32), strict=True
+    )
 
 
 def test_zeros_buffer_dispatches_as_kernel_output():
@@ -106,7 +110,7 @@ def test_zeros_buffer_dispatches_as_kernel_output():
 
     mr.run(kernel, grid=8, threadgroup=8, buffers=[buffer])
 
-    assert np.array_equal(buffer.to_numpy(), np.arange(8, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.arange(8, dtype=np.float32), strict=True)
 
 
 def test_invalid_msl_raises_compile_error():
@@ -167,8 +171,12 @@ def test_library_cache_reuses_compiled_kernel():
     mr.run(kernel_a, grid=8, buffers=[buffer_a])
     mr.run(kernel_b, grid=8, buffers=[buffer_b])
 
-    assert np.allclose(buffer_a.to_numpy(), array + 1.0)
-    assert np.allclose(buffer_b.to_numpy(), array + 1.0)
+    np.testing.assert_allclose(
+        buffer_a.to_numpy(), array + 1.0, rtol=1e-5, atol=1e-8, equal_nan=False, strict=True
+    )
+    np.testing.assert_allclose(
+        buffer_b.to_numpy(), array + 1.0, rtol=1e-5, atol=1e-8, equal_nan=False, strict=True
+    )
 
 
 def test_buffer_exposes_shape_dtype_and_size():
@@ -200,7 +208,7 @@ def test_dtype_roundtrip(dtype):
     array = np.arange(4).astype(dtype)
     buffer = mr.Buffer(array)
     assert buffer.dtype == dtype
-    assert np.array_equal(buffer.to_numpy(), array)
+    np.testing.assert_array_equal(buffer.to_numpy(), array, strict=True)
 
 
 def test_half_precision_kernel():
@@ -214,7 +222,7 @@ def test_half_precision_kernel():
     array = np.arange(8, dtype=np.float16)
     buffer = mr.Buffer(array)
     mr.run(mr.Kernel(source, "dbl"), grid=8, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), array * 2)
+    np.testing.assert_array_equal(buffer.to_numpy(), array * 2, strict=True)
 
 
 def test_int32_kernel():
@@ -228,7 +236,7 @@ def test_int32_kernel():
     array = np.arange(8, dtype=np.int32)
     buffer = mr.Buffer(array)
     mr.run(mr.Kernel(source, "inc"), grid=8, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), array + 7)
+    np.testing.assert_array_equal(buffer.to_numpy(), array + 7, strict=True)
 
 
 def test_float64_is_rejected_rather_than_silently_narrowed():
@@ -258,7 +266,7 @@ def test_dtype_override_reinterprets_rather_than_converts():
     original = np.array([1.5, -2.25, 3.0, 0.0], dtype=np.float32)
     buffer = mr.Buffer(original.view(np.uint32), dtype="float32")
     assert buffer.dtype == "float32"
-    assert np.array_equal(buffer.to_numpy(), original)
+    np.testing.assert_array_equal(buffer.to_numpy(), original, strict=True)
 
 
 def test_dtype_override_rejects_a_width_mismatch():
@@ -270,7 +278,9 @@ def test_dtype_override_rejects_a_width_mismatch():
 def test_to_numpy_dtype_reinterprets_on_the_way_out():
     original = np.array([1.5, -2.25], dtype=np.float32)
     buffer = mr.Buffer(original)
-    assert np.array_equal(buffer.to_numpy(dtype="uint32"), original.view(np.uint32))
+    np.testing.assert_array_equal(
+        buffer.to_numpy(dtype="uint32"), original.view(np.uint32), strict=True
+    )
 
 
 def test_to_numpy_dtype_rejects_a_width_mismatch():
@@ -284,7 +294,7 @@ def test_bfloat16_survives_a_uint16_round_trip():
     bits = np.array([0x3F80, 0x4020, 0xC070, 0x42C8], dtype=np.uint16)
     buffer = mr.Buffer(bits, dtype="bfloat16")
     assert buffer.dtype == "bfloat16"
-    assert np.array_equal(buffer.to_numpy(dtype="uint16"), bits)
+    np.testing.assert_array_equal(buffer.to_numpy(dtype="uint16"), bits, strict=True)
 
 
 def test_ml_dtypes_bfloat16_interop():
@@ -304,7 +314,9 @@ def test_ml_dtypes_bfloat16_interop():
     mr.run(mr.Kernel(source, "dbl"), grid=4, buffers=[buffer])
 
     result = buffer.to_numpy(dtype="uint16").view(ml_dtypes.bfloat16)
-    np.testing.assert_array_equal(result.astype(np.float32), [2.0, 5.0, -7.5, 200.0])
+    np.testing.assert_array_equal(
+        result.astype(np.float32), np.array([2.0, 5.0, -7.5, 200.0], dtype=np.float32), strict=True
+    )
 
 
 def test_bfloat16_upload_follows_dlpack_support():
@@ -318,7 +330,9 @@ def test_bfloat16_upload_follows_dlpack_support():
     else:
         buffer = mr.Buffer(array)
         assert buffer.dtype == "bfloat16"
-        np.testing.assert_array_equal(buffer.to_numpy(dtype="uint16"), array.view(np.uint16))
+        np.testing.assert_array_equal(
+            buffer.to_numpy(dtype="uint16"), array.view(np.uint16), strict=True
+        )
 
 
 def test_empty_array_allocates():
@@ -346,7 +360,9 @@ def test_scalars_bind_after_buffers():
         scalars=[np.float32(2.0), np.uint32(10)],
     )
 
-    assert np.allclose(y.to_numpy(), 2.0 * x + 1.0)
+    np.testing.assert_allclose(
+        y.to_numpy(), 2.0 * x + 1.0, rtol=1e-5, atol=1e-8, equal_nan=False, strict=True
+    )
 
 
 def test_two_dimensional_grid():
@@ -358,7 +374,7 @@ def test_two_dimensional_grid():
         scalars=[np.uint32(4)],
     )
     expected = np.array([[y * 100 + x for x in range(4)] for y in range(3)], dtype=np.float32)
-    assert np.array_equal(out.to_numpy(), expected)
+    np.testing.assert_array_equal(out.to_numpy(), expected, strict=True)
 
 
 def test_threadgroup_memory():
@@ -377,7 +393,7 @@ def test_threadgroup_memory():
 def test_threadgroup_defaults_to_a_workable_size():
     buffer = mr.Buffer.zeros([1000])
     mr.run(mr.Kernel(_FILL_TID_SOURCE, "fill_tid"), grid=1000, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.arange(1000, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.arange(1000, dtype=np.float32), strict=True)
 
 
 def test_zero_grid_is_rejected():
@@ -444,7 +460,7 @@ def test_scalar_array_binds_to_a_constant_pointer():
     out = mr.Buffer.zeros([4])
     table = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32)
     mr.run(mr.Kernel(source, "gather"), grid=4, buffers=[out], scalars=[table])
-    assert np.array_equal(out.to_numpy(), table)
+    np.testing.assert_array_equal(out.to_numpy(), table, strict=True)
 
 
 def test_too_many_bindings_is_rejected():
@@ -477,7 +493,7 @@ def test_batch_runs_launches_in_order():
         for _ in range(5):
             batch.add(kernel, grid=4, buffers=[buffer])
 
-    assert np.array_equal(buffer.to_numpy(), np.full(4, 5.0, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.full(4, 5.0, dtype=np.float32), strict=True)
 
 
 def test_batch_is_discarded_when_the_body_raises():
@@ -492,7 +508,7 @@ def test_batch_is_discarded_when_the_body_raises():
     with pytest.raises(ValueError, match="boom"):
         encode_then_fail()
 
-    assert np.array_equal(buffer.to_numpy(), np.zeros(4, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.zeros(4, dtype=np.float32), strict=True)
 
 
 def test_batch_rejects_adds_after_wait():
@@ -512,7 +528,7 @@ def test_batch_wait_is_idempotent():
     batch.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), grid=4, buffers=[buffer])
     batch.wait()
     batch.wait()
-    assert np.array_equal(buffer.to_numpy(), np.ones(4, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.ones(4, dtype=np.float32), strict=True)
 
 
 def test_batch_discarded_by_an_exception_rejects_later_use():
@@ -759,7 +775,9 @@ def test_preprocessor_defines_specialize_one_source():
         buffer = mr.Buffer.zeros([8])
         kernel = mr.Kernel(_DEFINE_SOURCE, "scaled", defines={"SCALE": str(scale)})
         mr.run(kernel, grid=8, buffers=[buffer])
-        assert np.array_equal(buffer.to_numpy(), np.arange(8, dtype=np.float32) * scale)
+        np.testing.assert_array_equal(
+            buffer.to_numpy(), np.arange(8, dtype=np.float32) * scale, strict=True
+        )
 
 
 def test_defines_are_part_of_the_cache_key(restore_cache_limit):
@@ -907,7 +925,7 @@ def test_function_constants_specialize_without_recompiling(restore_cache_limit):
         )
         mr.run(kernel, grid=8, buffers=[buffer])
         expected = np.arange(8, dtype=np.float32) * scale * (-1.0 if negate else 1.0)
-        assert np.array_equal(buffer.to_numpy(), expected)
+        np.testing.assert_array_equal(buffer.to_numpy(), expected, strict=True)
     assert mr.library_cache_size() == 1
 
 
@@ -923,7 +941,9 @@ def test_function_constants_accept_numpy_scalars_for_exact_widths():
         },
     )
     mr.run(kernel, grid=4, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.arange(4, dtype=np.float32) * 3.0)
+    np.testing.assert_array_equal(
+        buffer.to_numpy(), np.arange(4, dtype=np.float32) * 3.0, strict=True
+    )
 
 
 def test_missing_required_constant_is_a_compile_error():
@@ -957,7 +977,9 @@ def test_plain_python_values_coerce_to_the_declared_types():
         constants={"SCALE": 3.0, "N": 4, "NEGATE": True},
     )
     mr.run(kernel, grid=4, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.arange(4, dtype=np.float32) * -3.0)
+    np.testing.assert_array_equal(
+        buffer.to_numpy(), np.arange(4, dtype=np.float32) * -3.0, strict=True
+    )
 
 
 def test_exact_numpy_width_must_match_the_declaration():
@@ -1032,12 +1054,14 @@ def test_optional_constant_may_be_omitted():
     """A constant guarded by is_function_constant_defined reports required=false."""
     fallback = mr.Buffer.zeros([4])
     mr.run(mr.Kernel(_OPTIONAL_CONSTANT_SOURCE, "fill_n"), grid=4, buffers=[fallback])
-    assert np.array_equal(fallback.to_numpy(), np.array([1, 1, 0, 0], dtype=np.float32))
+    np.testing.assert_array_equal(
+        fallback.to_numpy(), np.array([1, 1, 0, 0], dtype=np.float32), strict=True
+    )
 
     overridden = mr.Buffer.zeros([4])
     kernel = mr.Kernel(_OPTIONAL_CONSTANT_SOURCE, "fill_n", constants={"N": 4})
     mr.run(kernel, grid=4, buffers=[overridden])
-    assert np.array_equal(overridden.to_numpy(), np.ones(4, dtype=np.float32))
+    np.testing.assert_array_equal(overridden.to_numpy(), np.ones(4, dtype=np.float32), strict=True)
 
 
 _MACRO_CONSTANT_SOURCE = """
@@ -1061,7 +1085,9 @@ def test_macro_generated_constants_are_validated():
     buffer = mr.Buffer.zeros([4])
     kernel = mr.Kernel(_MACRO_CONSTANT_SOURCE, "scaled", constants={"SCALE": 2.0})
     mr.run(kernel, grid=4, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.arange(4, dtype=np.float32) * 2.0)
+    np.testing.assert_array_equal(
+        buffer.to_numpy(), np.arange(4, dtype=np.float32) * 2.0, strict=True
+    )
 
 
 _MIXED_TU_SOURCE = (
@@ -1079,7 +1105,7 @@ def test_constants_are_scoped_per_entry_point():
     conversely, constants it doesn't use are rejected as unknown."""
     buffer = mr.Buffer.zeros([4])
     mr.run(mr.Kernel(_MIXED_TU_SOURCE, "plain"), grid=4, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.ones(4, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.ones(4, dtype=np.float32), strict=True)
 
     with pytest.raises(mr.CompileError, match="'SCALE' do not exist"):
         mr.Kernel(_MIXED_TU_SOURCE, "plain", constants={"SCALE": 1.0})
@@ -1092,7 +1118,7 @@ def test_buffer_binds_at_an_offset():
     mr.run(kernel, grid=4, buffers=[(arena, 16)])
     expected = np.arange(8, dtype=np.float32)
     expected[4:] += 1.0
-    assert np.array_equal(arena.to_numpy(), expected)
+    np.testing.assert_array_equal(arena.to_numpy(), expected, strict=True)
 
 
 def test_offset_out_of_bounds_is_rejected():
@@ -1112,7 +1138,7 @@ def test_commit_returns_before_wait_and_wait_collects():
         batch.add(kernel, grid=4, buffers=[buffer])
     batch.commit()
     batch.wait()
-    assert np.array_equal(buffer.to_numpy(), np.full(4, 3.0, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.full(4, 3.0, dtype=np.float32), strict=True)
 
 
 def test_two_batches_in_flight():
@@ -1128,7 +1154,7 @@ def test_two_batches_in_flight():
     second.commit()
     first.wait()
     second.wait()
-    assert np.array_equal(buffer.to_numpy(), np.full(4, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.full(4, 2.0, dtype=np.float32), strict=True)
 
 
 def test_add_after_commit_is_rejected():
@@ -1166,7 +1192,9 @@ def test_repeated_launches_at_differing_shapes_all_validate():
         for _ in range(4):
             for threadgroup in (1, 2, 4):
                 batch.add(kernel, grid=64, threadgroup=threadgroup, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.full(64, 12.0, dtype=np.float32))
+    np.testing.assert_array_equal(
+        buffer.to_numpy(), np.full(64, 12.0, dtype=np.float32), strict=True
+    )
 
     # Still rejected after the valid shapes above populated the cache.
     with pytest.raises(ValueError, match="per threadgroup"):
@@ -1188,7 +1216,7 @@ def test_concurrent_batch_with_barrier_orders_dependent_launches():
     batch.barrier()
     batch.add(kernel, grid=4, buffers=[buffer])
     batch.wait()
-    assert np.array_equal(buffer.to_numpy(), np.full(4, 2.0, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.full(4, 2.0, dtype=np.float32), strict=True)
 
 
 _FILL_CONST_SOURCE = """
@@ -1209,7 +1237,7 @@ def test_indirect_dispatch_reads_threadgroup_counts_from_a_buffer():
 
     mr.run(kernel, grid=counts, threadgroup=4, buffers=[out])
 
-    assert np.array_equal(out.to_numpy(), np.full(8, 42.0, dtype=np.float32))
+    np.testing.assert_array_equal(out.to_numpy(), np.full(8, 42.0, dtype=np.float32), strict=True)
 
 
 def test_indirect_dispatch_honors_the_offset():
@@ -1220,7 +1248,7 @@ def test_indirect_dispatch_honors_the_offset():
 
     mr.run(kernel, grid=counts, threadgroup=4, buffers=[out], indirect_offset=8)
 
-    assert np.array_equal(out.to_numpy(), np.full(4, 42.0, dtype=np.float32))
+    np.testing.assert_array_equal(out.to_numpy(), np.full(4, 42.0, dtype=np.float32), strict=True)
 
 
 def test_indirect_dispatch_requires_an_explicit_threadgroup():
@@ -1248,14 +1276,14 @@ def test_empty_skips_initialization_but_is_usable():
     assert buffer.shape == (8,)
     assert buffer.dtype == "float32"
     mr.run(mr.Kernel(_FILL_TID_SOURCE, "fill_tid"), grid=8, buffers=[buffer])
-    assert np.array_equal(buffer.to_numpy(), np.arange(8, dtype=np.float32))
+    np.testing.assert_array_equal(buffer.to_numpy(), np.arange(8, dtype=np.float32), strict=True)
 
 
 def test_copy_from_reuses_the_allocation():
     buffer = mr.Buffer(np.zeros(4, dtype=np.float32))
     view = buffer.to_numpy()  # a live view; copy_from must write the same memory
     buffer.copy_from(np.arange(4, dtype=np.float32))
-    assert np.array_equal(view, np.arange(4, dtype=np.float32))
+    np.testing.assert_array_equal(view, np.arange(4, dtype=np.float32), strict=True)
 
 
 def test_copy_from_rejects_a_size_mismatch():
@@ -1274,18 +1302,18 @@ def test_copy_from_relabels_with_an_explicit_dtype():
     buffer = mr.Buffer.zeros([4], "float32")
     values = np.array([1.5, -2.25, 3.0, 0.5], dtype=np.float32)
     buffer.copy_from(values.view(np.uint32), dtype="float32")
-    assert np.array_equal(buffer.to_numpy(), values)
+    np.testing.assert_array_equal(buffer.to_numpy(), values, strict=True)
 
 
 def test_dlpack_export_round_trips():
     """np.from_dlpack (and jax.dlpack) consume the buffer zero-copy."""
     buffer = mr.Buffer(np.arange(4, dtype=np.float32))
     arr = np.from_dlpack(buffer)
-    assert np.array_equal(arr, np.arange(4, dtype=np.float32))
+    np.testing.assert_array_equal(arr, np.arange(4, dtype=np.float32), strict=True)
     assert buffer.__dlpack_device__() == (1, 0)  # kDLCPU: host-addressable
 
     mr.run(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), grid=4, buffers=[buffer])
-    assert np.array_equal(arr, np.arange(4, dtype=np.float32) + 1.0)
+    np.testing.assert_array_equal(arr, np.arange(4, dtype=np.float32) + 1.0, strict=True)
 
 
 def test_device_info_reports_memory_limits():
@@ -1316,12 +1344,12 @@ def test_to_numpy_is_a_live_view_of_shared_memory():
     buffer = mr.Buffer.zeros([8])
     view = buffer.to_numpy()
     mr.run(mr.Kernel(_FILL_TID_SOURCE, "fill_tid"), grid=8, buffers=[buffer])
-    assert np.array_equal(view, np.arange(8, dtype=np.float32))
+    np.testing.assert_array_equal(view, np.arange(8, dtype=np.float32), strict=True)
 
 
 def test_view_keeps_its_buffer_alive():
     view = mr.Buffer(np.arange(4, dtype=np.float32)).to_numpy()
-    assert np.array_equal(view, np.arange(4, dtype=np.float32))
+    np.testing.assert_array_equal(view, np.arange(4, dtype=np.float32), strict=True)
 
 
 @pytest.mark.parametrize("offset", [2**64 - 4, 2**64 - 12, 12, 16])
@@ -1341,7 +1369,7 @@ def test_indirect_offset_cannot_wrap_or_extend_past_buffer(offset):
     out = mr.Buffer.zeros([1])
     batch.add(kernel, grid=counts, threadgroup=1, buffers=[out])
     batch.wait()
-    np.testing.assert_array_equal(out.to_numpy(), [0])
+    np.testing.assert_array_equal(out.to_numpy(), np.array([0], dtype=np.float32), strict=True)
 
 
 @pytest.mark.parametrize("lengths", [[2**64 - 1], [2**64 - 16, 16], [2**63, 2**63]])
@@ -1391,7 +1419,7 @@ def test_shared_batch_encodes_and_waits_from_multiple_threads():
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         list(pool.map(wait_and_read, range(8)))
-    np.testing.assert_array_equal(out.to_numpy(), np.full(32, 160, dtype=np.float32))
+    np.testing.assert_array_equal(out.to_numpy(), np.full(32, 160, dtype=np.float32), strict=True)
 
 
 def test_shared_batch_commit_races_encoding():
@@ -1426,7 +1454,9 @@ def test_shared_batch_commit_races_encoding():
             added = sum(f.result(timeout=20) for f in encoders)
             submitter.result(timeout=20)
         batch.wait()
-        np.testing.assert_array_equal(out.to_numpy(), [added])
+        np.testing.assert_array_equal(
+            out.to_numpy(), np.array([added], dtype=np.float32), strict=True
+        )
 
 
 def test_batch_rebinds_after_scalar_and_offset_changes():
@@ -1447,7 +1477,9 @@ def test_batch_rebinds_after_scalar_and_offset_changes():
     batch.add(add, grid=1, buffers=[(arena, 16), x])
     batch.add(inc, grid=1, buffers=[arena])
     batch.wait()
-    np.testing.assert_array_equal(arena.to_numpy(), [6, 0, 0, 0, 2, 0, 0, 0])
+    np.testing.assert_array_equal(
+        arena.to_numpy(), np.array([6, 0, 0, 0, 2, 0, 0, 0], dtype=np.float32), strict=True
+    )
 
 
 def test_tune_threadgroup_replay_safe():
@@ -1461,7 +1493,7 @@ def test_tune_threadgroup_replay_safe():
     out = mr.Buffer.zeros([1024], dtype="uint32")
     width = mr.tune_threadgroup(kernel, 1024, buffers=[out], scalars=[np.uint32(7)])
     assert 0 < width <= min(1024, kernel.max_threads_per_threadgroup)
-    np.testing.assert_array_equal(out.to_numpy(), np.arange(1024) + 7)
+    np.testing.assert_array_equal(out.to_numpy(), np.arange(1024, dtype=np.uint32) + 7, strict=True)
     with pytest.raises(ValueError, match="bindings were provided"):
         mr.tune_threadgroup(kernel, 1024, buffers=[out])
 
@@ -1488,7 +1520,7 @@ def test_repeated_scalar_compares_bits_and_survives_rebinding():
             batch.add(kernel, 1, buffers=[dest], scalars=[value])
     batch.wait()
     expected = np.array([0, 0, -0.0, 1, -0.0], dtype=np.float32)
-    np.testing.assert_array_equal(out.to_numpy()[::4], expected.view(np.uint32))
+    np.testing.assert_array_equal(out.to_numpy()[::4], expected.view(np.uint32), strict=True)
 
 
 def test_python_plan_replays_and_keeps_arrays_alive():
@@ -1507,7 +1539,7 @@ def test_python_plan_replays_and_keeps_arrays_alive():
         plan.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[y])
     del plan
     batch.wait()
-    np.testing.assert_array_equal(y.to_numpy(), np.full(4, 7))
+    np.testing.assert_array_equal(y.to_numpy(), np.full(4, 7, dtype=np.float32), strict=True)
 
 
 @pytest.mark.parametrize("grid", [(64, 32), (32, 16, 8)])
@@ -1525,12 +1557,12 @@ def test_shape_tuning_and_disk_cache(tmp_path, grid):
     n = int(np.prod(grid))
     out = mr.Buffer.zeros([n], dtype="uint32")
     shape = mr.tune_cached(k, grid, [out], directory=tmp_path, key="fill-v1")
-    np.testing.assert_array_equal(out.to_numpy(), np.arange(n))
+    np.testing.assert_array_equal(out.to_numpy(), np.arange(n, dtype=np.uint32), strict=True)
     empty = mr.Buffer.zeros([n], dtype="uint32")
     assert mr.tune_cached(k, grid, [empty], directory=tmp_path, key="fill-v1") == shape
     assert not empty.to_numpy().any()
     mr.run(k, grid, shape, [empty])
-    np.testing.assert_array_equal(empty.to_numpy(), np.arange(n))
+    np.testing.assert_array_equal(empty.to_numpy(), np.arange(n, dtype=np.uint32), strict=True)
     next(tmp_path.glob("*.json")).write_text("[0,1,1]")
     assert min(mr.tune_cached(k, grid, [empty], directory=tmp_path, key="fill-v1")) > 0
 
@@ -1547,7 +1579,9 @@ def test_bulk_bindings_replace_offsets():
         batch.add(kernel, 1, buffers=group)
     batch.wait()
     for i, group in enumerate(groups, 1):
-        np.testing.assert_array_equal(group[0].to_numpy()[::4], [7 * i] * 2)
+        np.testing.assert_array_equal(
+            group[0].to_numpy()[::4], np.full(2, 7 * i, dtype=np.float32), strict=True
+        )
 
 
 def test_nested_buffer_views():
@@ -1555,7 +1589,9 @@ def test_nested_buffer_views():
     mid = root.view((2, 4), offset=16)
     view = mid.view((4,), offset=16)
     mr.run(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[view])
-    np.testing.assert_array_equal(root.to_numpy()[8:12], [9, 10, 11, 12])
+    np.testing.assert_array_equal(
+        root.to_numpy()[8:12], np.array([9, 10, 11, 12], dtype=np.float32), strict=True
+    )
     with pytest.raises(ValueError, match="exceeds parent bounds"):
         mid.view((5,), offset=16)
     with pytest.raises(ValueError, match="aligned"):
@@ -1565,7 +1601,7 @@ def test_nested_buffer_views():
     alias = np.from_dlpack(view)
     del view
     bits[0] = 0
-    np.testing.assert_array_equal(alias, [0, 10, 11, 12])
+    np.testing.assert_array_equal(alias, np.array([0, 10, 11, 12], dtype=np.float32), strict=True)
 
 
 def test_interleaved_copy_fill_and_compute():
@@ -1585,8 +1621,14 @@ def test_interleaved_copy_fill_and_compute():
     with pytest.raises(ValueError, match="fill exceeds"):
         batch.fill(first, 0, size=17)
     batch.wait()
-    np.testing.assert_array_equal(arena.to_numpy()[:10], [1, 1, 2, 2, 1, 1, 1, 1, 2, 2])
-    np.testing.assert_array_equal(arena.to_numpy().view(np.uint8)[40:], 7)
+    np.testing.assert_array_equal(
+        arena.to_numpy()[:10],
+        np.array([1, 1, 2, 2, 1, 1, 1, 1, 2, 2], dtype=np.float32),
+        strict=True,
+    )
+    np.testing.assert_array_equal(
+        arena.to_numpy().view(np.uint8)[40:], np.full(8, 7, dtype=np.uint8), strict=True
+    )
     with pytest.raises(mr.DispatchError):
         batch.fill(first)
 
@@ -1610,10 +1652,18 @@ def test_symbolic_program_binding_and_replay():
         exe.bind(state=mr.Buffer.zeros([3]))
     state = mr.Buffer.zeros([4])
     bound = exe.bind(state=state)
-    np.testing.assert_array_equal(bound.run()["next"].to_numpy(), 4)
+    np.testing.assert_array_equal(
+        bound.run()["next"].to_numpy(), np.full(4, 4, dtype=np.float32), strict=True
+    )
     state.copy_from(np.ones(4, np.float32))
-    np.testing.assert_array_equal(bound.run()["next"].to_numpy(), 5)
-    np.testing.assert_array_equal(exe(state=mr.Buffer.zeros([4]))["next"].to_numpy(), 4)
+    np.testing.assert_array_equal(
+        bound.run()["next"].to_numpy(), np.full(4, 5, dtype=np.float32), strict=True
+    )
+    np.testing.assert_array_equal(
+        exe(state=mr.Buffer.zeros([4]))["next"].to_numpy(),
+        np.full(4, 4, dtype=np.float32),
+        strict=True,
+    )
 
 
 def test_await_submission_after_batch_release():
@@ -1628,7 +1678,7 @@ def test_await_submission_after_batch_release():
         await event
         event.wait()
         assert event.done() and event.gpu_time is not None
-        np.testing.assert_array_equal(a.to_numpy(), 1)
+        np.testing.assert_array_equal(a.to_numpy(), np.full(4, 1, dtype=np.float32), strict=True)
 
     asyncio.run(work())
 
@@ -1668,7 +1718,7 @@ def test_kernel_signature_checks_replay_arguments():
     x = mr.Buffer(np.ones(4, np.float32))
     y = mr.Buffer.zeros([4])
     mr.run(kernel, 4, buffers=[y, x], scalars=[np.float32(2), np.uint32(4)])
-    np.testing.assert_array_equal(y.to_numpy(), 2)
+    np.testing.assert_array_equal(y.to_numpy(), np.full(4, 2, dtype=np.float32), strict=True)
     assert kernel.signature is not None
     assert kernel.signature[1].kind == "read"
     with pytest.raises(ValueError, match="signature"):

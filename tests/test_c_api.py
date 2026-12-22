@@ -298,7 +298,7 @@ def test_compile_and_dispatch_round_trip_with_a_misaligned_buffer(lib):
     status = lib.mr_buffer_flush_to(buffer, ctypes.byref(err))
     assert status == MR_OK, err.value
 
-    assert np.array_equal(array, np.arange(16, dtype=np.float32) + 1.0)
+    np.testing.assert_array_equal(array, np.arange(16, dtype=np.float32) + 1.0, strict=True)
 
     lib.mr_release_buffer(buffer)
     lib.mr_release_pipeline(pipeline)
@@ -335,7 +335,7 @@ def test_dispatch_writes_are_visible_without_flush_for_a_page_rounded_buffer(lib
     assert status == MR_OK, err.value
 
     # Deliberately no mr_buffer_flush_to call here.
-    assert np.array_equal(array, np.arange(n, dtype=np.float32) + 1.0)
+    np.testing.assert_array_equal(array, np.arange(n, dtype=np.float32) + 1.0, strict=True)
 
     lib.mr_release_buffer(buffer)
     lib.mr_release_pipeline(pipeline)
@@ -372,7 +372,7 @@ def test_compile_and_dispatch_round_trip_with_a_page_aligned_buffer(lib):
     status = lib.mr_buffer_flush_to(buffer, ctypes.byref(err))
     assert status == MR_OK, err.value
 
-    assert np.array_equal(array, np.arange(16, dtype=np.float32) + 1.0)
+    np.testing.assert_array_equal(array, np.arange(16, dtype=np.float32) + 1.0, strict=True)
 
     lib.mr_release_buffer(buffer)
     lib.mr_release_pipeline(pipeline)
@@ -541,7 +541,7 @@ def test_async_dispatch_overlaps_and_offsets_partition_one_buffer(lib):
     err = ctypes.c_char_p()
     assert lib.mr_buffer_flush_to(buffer, ctypes.byref(err)) == MR_OK, err.value
     np.testing.assert_array_equal(
-        data, np.arange(n_per_launch * n_launches, dtype=np.float32) + 1.0
+        data, np.arange(n_per_launch * n_launches, dtype=np.float32) + 1.0, strict=True
     )
 
     lib.mr_release_buffer(buffer)
@@ -582,7 +582,9 @@ def test_dispatch_rejects_offsets_outside_logical_wrapping(lib, async_dispatch, 
             assert status == 5, err.value
             assert b"logical buffer of 4 bytes" in err.value
             assert not batch.value
-            np.testing.assert_array_equal(data, np.full(data.shape, 10, dtype=np.float32))
+            np.testing.assert_array_equal(
+                data, np.full(data.shape, 10, dtype=np.float32), strict=True
+            )
             lib.mr_free_error_message(err)
             err = ctypes.c_char_p()
             # Offset zero remains valid after the rejected launch.
@@ -678,7 +680,7 @@ def test_batch_add_encodes_many_launches_into_one_command_buffer(lib):
     err = ctypes.c_char_p()
     assert lib.mr_buffer_flush_to(buffer, ctypes.byref(err)) == MR_OK, err.value
     np.testing.assert_array_equal(
-        data, np.arange(n_per_launch * n_launches, dtype=np.float32) + 1.0
+        data, np.arange(n_per_launch * n_launches, dtype=np.float32) + 1.0, strict=True
     )
     lib.mr_release_buffer(buffer)
 

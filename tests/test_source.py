@@ -35,7 +35,7 @@ def test_kernel_compiles_and_runs_with_default_includes():
     )
     buf = mr.Buffer(np.zeros(8, dtype=np.float32))
     mr.run(kernel, grid=(8, 1, 1), buffers=[buf])
-    np.testing.assert_array_equal(buf.to_numpy(), np.ones(8, dtype=np.float32))
+    np.testing.assert_array_equal(buf.to_numpy(), np.ones(8, dtype=np.float32), strict=True)
 
 
 def test_compile_error_is_attributed_to_the_failing_fragment():
