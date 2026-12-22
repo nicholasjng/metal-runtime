@@ -299,3 +299,23 @@ and check the low 16 bits for a sufficient minor version. Check optional
 entry points with `mr_capabilities()`. These calls work before device
 initialization. `MRStatus` carries a stable error category and optional
 allocated detail strings must be freed using `mr_free_error_message`.
+
+### Symbolic programs
+
+```python
+program = mr.Program()
+x = program.input("x", n, "float32")
+tmp = program.scratch(n)
+out = program.output("out", n)
+program.add(transform, n, [x, tmp])
+program.add(normalize, n, [tmp, out])
+executable = program.compile()
+bound = executable.bind(x=state)
+result = bound.run()["out"]
+```
+
+Shapes count elements. Compilation computes scratch lifetimes and reuses
+identical layouts with disjoint lifetimes. Binding allocates storage and
+validates concrete launches. Repeated runs overwrite the same outputs.
+Use separate bindings for independent submissions. Scratch and outputs
+start uninitialized. Fully write them before reading them.

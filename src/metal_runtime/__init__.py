@@ -25,6 +25,7 @@ from metal_runtime._core import (
     tune_shape,
     tune_threadgroup,
 )
+from metal_runtime.program import BoundProgram, Executable, Program, Slot
 from metal_runtime.source import (
     DEFAULT_INCLUDES,
     Fragment,
@@ -35,12 +36,14 @@ from metal_runtime.tuning import tune_cached
 __all__ = [
     "DEFAULT_INCLUDES",
     "Batch",
+    "BoundProgram",
     "Buffer",
     "Capture",
     "CaptureError",
     "CompileError",
     "DeviceError",
     "DispatchError",
+    "Executable",
     "Fragment",
     "FunctionNotFoundError",
     "Kernel",
@@ -48,6 +51,8 @@ __all__ = [
     "MetalError",
     "PipelineBuildError",
     "Plan",
+    "Program",
+    "Slot",
     "__version__",
     "assemble",
     "clear_library_cache",

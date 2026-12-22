@@ -1593,3 +1593,28 @@ def test_interleaved_copy_fill_and_compute():
     np.testing.assert_array_equal(arena.to_numpy().view(np.uint8)[40:], 7)
     with pytest.raises(mr.DispatchError):
         batch.fill(first)
+
+
+def test_symbolic_program_binding_and_replay():
+    src = """
+    #include <metal_stdlib>
+    using namespace metal;
+    kernel void step(device float* x [[buffer(0)]],device float* y [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {y[i]=x[i]+1;}
+    """
+    k = mr.Kernel(src, "step")
+    p = mr.Program()
+    x = p.input("state", 4, "float32")
+    a, b, c = (p.scratch(4) for _ in range(3))
+    y = p.output("next", 4)
+    for left, right in [(x, a), (a, b), (b, c), (c, y)]:
+        p.add(k, 4, [left, right])
+    exe = p.compile()
+    with pytest.raises(ValueError):
+        exe.bind(state=mr.Buffer.zeros([3]))
+    state = mr.Buffer.zeros([4])
+    bound = exe.bind(state=state)
+    np.testing.assert_array_equal(bound.run()["next"].to_numpy(), 4)
+    state.copy_from(np.ones(4, np.float32))
+    np.testing.assert_array_equal(bound.run()["next"].to_numpy(), 5)
+    np.testing.assert_array_equal(exe(state=mr.Buffer.zeros([4]))["next"].to_numpy(), 4)
