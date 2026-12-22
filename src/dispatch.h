@@ -19,6 +19,7 @@ class CommandBuffer;
 class ComputeCommandEncoder;
 class BlitCommandEncoder;
 class ComputePipelineState;
+class ComputePipelineReflection;
 class Function;
 }  // namespace MTL
 
@@ -41,6 +42,7 @@ class MR_API ComputePipeline {
    public:
     // `label` is the function name, used in error messages.
     ComputePipeline(MTL::Device* device, MTL::Function* function, const std::string& label);
+    ComputePipeline(MTL::ComputePipelineState* state, MTL::ComputePipelineReflection* reflection);
     ~ComputePipeline();
     ComputePipeline(ComputePipeline&&) = delete;
     ComputePipeline(const ComputePipeline&) = delete;
@@ -64,6 +66,7 @@ class MR_API ComputePipeline {
     Dim3 default_threadgroup(Dim3 grid) const;
 
    private:
+    void read_limits(MTL::ComputePipelineReflection* reflection);
     NS::SharedPtr<MTL::ComputePipelineState> pipeline_;
     std::string label_;
     std::vector<BindingInfo> buffer_bindings_;
@@ -103,6 +106,7 @@ struct Launch {
 class MR_API CommandBatch {
    public:
     explicit CommandBatch(MetalRuntime& rt, bool concurrent = false);
+    CommandBatch(MetalRuntime& rt, MTL::CommandBuffer* external);
     ~CommandBatch();
     CommandBatch(CommandBatch&&) = delete;
     CommandBatch(const CommandBatch&) = delete;

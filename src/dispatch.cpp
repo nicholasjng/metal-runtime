@@ -169,6 +169,16 @@ ComputePipeline::ComputePipeline(MTL::Device* device, MTL::Function* function,
     if (!pipeline_) {
         throw PipelineBuildError("failed to build compute pipeline: " + describe(error));
     }
+    read_limits(reflection);
+}
+
+ComputePipeline::ComputePipeline(MTL::ComputePipelineState* state,
+                                 MTL::ComputePipelineReflection* reflection)
+    : pipeline_(NS::RetainPtr(state)), label_("imported pipeline") {
+    read_limits(reflection);
+}
+
+void ComputePipeline::read_limits(MTL::ComputePipelineReflection* reflection) {
     max_threads_per_threadgroup_ = pipeline_->maxTotalThreadsPerThreadgroup();
     thread_execution_width_ = pipeline_->threadExecutionWidth();
     static_threadgroup_memory_length_ = pipeline_->staticThreadgroupMemoryLength();
@@ -226,6 +236,12 @@ CommandBatch::CommandBatch(MetalRuntime& rt, bool concurrent)
     }
     concurrent_ = concurrent;
 }
+
+CommandBatch::CommandBatch(MetalRuntime& rt, MTL::CommandBuffer* external)
+    : concurrent_(false),
+      command_buffer_(NS::RetainPtr(external)),
+      non_uniform_(rt.supports_non_uniform_threadgroups()),
+      max_threadgroup_memory_(rt.max_threadgroup_memory_length()) {}
 
 void CommandBatch::pin(const Buffer& b) {
     const auto& lease = b.lease();

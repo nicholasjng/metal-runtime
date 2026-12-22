@@ -63,7 +63,7 @@ set_target_properties(metal_runtime PROPERTIES
   VISIBILITY_INLINES_HIDDEN ON
   INSTALL_NAME_DIR "@rpath")
 install(TARGETS metal_runtime LIBRARY DESTINATION metal_runtime)
-install(FILES src/c_api.h DESTINATION metal_runtime/include)
+install(FILES src/c_api.h src/metal_interop.h DESTINATION metal_runtime/include)
 # Relocatable C-only consumer metadata. No metal-cpp headers required.
 install(FILES cmake/metal-runtime.pc DESTINATION metal_runtime/pkgconfig)
 install(FILES cmake/MetalRuntimeConfig.cmake DESTINATION metal_runtime/cmake)

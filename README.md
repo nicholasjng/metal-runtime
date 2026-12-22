@@ -364,3 +364,14 @@ replay only. Plain `mr.run` and direct `batch.commit()` are outside the
 scope of this profiler. `prof.export_chrome_trace("trace.json")` writes
 host and GPU intervals at batch granularity. Release profiles when done
 to free retained command buffers.
+
+### Native Metal interoperability
+
+Include `metal_interop.h` for the optional Metal bridge. Check
+`MR_CAP_METAL_INTEROP` before using it. `mr_metal_device` and
+`mr_metal_buffer` borrow native objects. Use the returned absolute offset
+when exporting a view. Import shared storage with `mr_metal_import_buffer`
+and a pipeline with its matching binding reflection using
+`mr_metal_import_pipeline`. `mr_metal_encode` opens and closes one compute
+pass on the caller's command buffer. The caller owns synchronization,
+submission, error checks and resource lifetimes. See `tests/interop.m`.

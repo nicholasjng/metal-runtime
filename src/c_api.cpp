@@ -22,6 +22,7 @@
 #include "errors.h"
 #include "library.h"
 #include "metal.h"
+#include "metal_interop.h"
 #include "runtime.h"
 
 struct MRLibrary {
@@ -112,7 +113,7 @@ uint32_t mr_abi_version(void) { return MR_ABI_VERSION; }
 
 uint64_t mr_capabilities(void) {
     return MR_CAP_VIEWS | MR_CAP_BLIT | MR_CAP_PLANS | MR_CAP_POOLS | MR_CAP_COMPLETION |
-           MR_CAP_TUNING;
+           MR_CAP_TUNING | MR_CAP_METAL_INTEROP;
 }
 
 void mr_free_error_message(char* msg) { std::free(msg); }
@@ -644,5 +645,58 @@ MRStatus mr_batch_commit(MRBatch* batch, char** out_err_msg) {
     return mr_guard(out_err_msg, [&] {
         if (!batch) throw std::invalid_argument("mr_batch_commit: batch is null");
         batch->batch.commit();
+    });
+}
+
+MRStatus mr_metal_device(void** device, char** error) {
+    return mr_guard(error, [&] {
+        if (!device) throw std::invalid_argument("mr_metal_device: null output");
+        *device = runtime().device();
+    });
+}
+
+MRStatus mr_metal_import_buffer(void* object, size_t offset, size_t bytes, MRBuffer** out,
+                                char** error) {
+    if (out) *out = nullptr;
+    return mr_guard(error, [&] {
+        auto buffer = static_cast<MTL::Buffer*>(object);
+        if (!out || !buffer || buffer->device() != runtime().device() ||
+            buffer->storageMode() != MTL::StorageModeShared)
+            throw std::invalid_argument(
+                "mr_metal_import_buffer: need shared storage on the runtime device");
+        *out = new MRBuffer{Buffer(Buffer(buffer), offset, bytes), nullptr, 0, false, bytes};
+    });
+}
+
+MRStatus mr_metal_buffer(const MRBuffer* buffer, void** object, size_t* offset, char** error) {
+    return mr_guard(error, [&] {
+        if (!buffer || !object || !offset)
+            throw std::invalid_argument("mr_metal_buffer: null argument");
+        *object = buffer->buffer.handle();
+        *offset = buffer->buffer.offset() + buffer->external_offset;
+    });
+}
+
+MRStatus mr_metal_import_pipeline(void* state, void* reflection, MRPipeline** out, char** error) {
+    if (out) *out = nullptr;
+    return mr_guard(error, [&] {
+        auto p = static_cast<MTL::ComputePipelineState*>(state);
+        if (!out || !p || !reflection || p->device() != runtime().device())
+            throw std::invalid_argument(
+                "mr_metal_import_pipeline: expected local pipeline and reflection");
+        *out = new MRPipeline{std::make_shared<ComputePipeline>(
+            p, static_cast<MTL::ComputePipelineReflection*>(reflection))};
+    });
+}
+
+MRStatus mr_metal_encode(void* command_buffer, const MRLaunchDesc* desc, char** error) {
+    return mr_guard(error, [&] {
+        auto cb = static_cast<MTL::CommandBuffer*>(command_buffer);
+        if (!cb || cb->device() != runtime().device() ||
+            cb->status() != MTL::CommandBufferStatusNotEnqueued)
+            throw std::invalid_argument(
+                "mr_metal_encode: expected unsubmitted local command buffer");
+        CommandBatch batch(runtime(), cb);
+        batch.add(build_launch(desc, "mr_metal_encode"));
     });
 }

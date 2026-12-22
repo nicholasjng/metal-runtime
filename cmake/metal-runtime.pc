@@ -1,6 +1,6 @@
 prefix=${pcfiledir}/..
 Name: metal-runtime
 Description: Metal compute runtime C ABI
-Version: 1.0
+Version: 1.1
 Libs: -L${prefix} -lmetal_runtime
 Cflags: -I${prefix}/include

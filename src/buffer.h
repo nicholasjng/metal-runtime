@@ -15,6 +15,7 @@ class Buffer;
 class MR_API Buffer {
    public:
     Buffer(MTL::Device* device, size_t size_bytes);
+    explicit Buffer(MTL::Buffer* external);
 
     // Wraps caller-owned, page-aligned memory without copying. The caller
     // keeps it alive and frees it after this Buffer is destroyed.

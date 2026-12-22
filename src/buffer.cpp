@@ -43,6 +43,9 @@ Buffer::Buffer(const Buffer& parent, size_t offset, size_t size_bytes)
     offset_ = parent.offset_ + offset;
 }
 
+Buffer::Buffer(MTL::Buffer* external)
+    : buffer_(NS::RetainPtr(external)), size_(external->length()) {}
+
 Buffer::~Buffer() = default;
 Buffer::Buffer(Buffer&& other) noexcept = default;
 
