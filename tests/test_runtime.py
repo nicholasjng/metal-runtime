@@ -1552,3 +1552,21 @@ def test_bulk_bindings_replace_offsets():
     batch.wait()
     for i, group in enumerate(groups, 1):
         np.testing.assert_array_equal(group[0].to_numpy()[::4], [7 * i] * 2)
+
+
+def test_nested_buffer_views():
+    root = mr.Buffer(np.arange(16, dtype=np.float32))
+    mid = root.view((2, 4), offset=16)
+    view = mid.view((4,), offset=16)
+    mr.run(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, buffers=[view])
+    np.testing.assert_array_equal(root.to_numpy()[8:12], [9, 10, 11, 12])
+    with pytest.raises(ValueError):
+        mid.view((5,), offset=16)
+    with pytest.raises(ValueError):
+        view.view((1,), offset=1)
+    bits = view.view((4,), dtype="uint32").to_numpy()
+    del root, mid
+    alias = np.from_dlpack(view)
+    del view
+    bits[0] = 0
+    np.testing.assert_array_equal(alias, [0, 10, 11, 12])

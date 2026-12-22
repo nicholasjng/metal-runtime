@@ -150,6 +150,15 @@ class PyBuffer {
         return PyBuffer(std::move(shape), dtype_from_name(dtype), /*zero_fill=*/false);
     }
 
+    PyBuffer view(std::vector<size_t> shape, size_t offset,
+                  const std::optional<std::string>& name) const {
+        DType dtype = name ? dtype_from_name(*name) : dtype_;
+        if ((buffer_.offset() + offset) % dtype.itemsize())
+            throw std::invalid_argument("view offset must be aligned to the element width");
+        size_t bytes = checked_byte_count(checked_element_count(shape), dtype);
+        return PyBuffer(std::move(shape), dtype, Buffer(buffer_, offset, bytes));
+    }
+
     // Shape may differ, byte count may not.
     void copy_from(const HostArray& array, const std::optional<std::string>& dtype) {
         DType incoming = resolve_dtype(array, dtype);
@@ -202,6 +211,9 @@ class PyBuffer {
     size_t nbytes() const { return buffer_.size(); }
 
    private:
+    PyBuffer(std::vector<size_t> shape, DType dtype, Buffer buffer)
+        : shape_(std::move(shape)), dtype_(dtype), buffer_(std::move(buffer)) {}
+
     PyBuffer(std::vector<size_t> shape, DType dtype, bool zero_fill)
         : shape_(std::move(shape)),
           dtype_(dtype),
@@ -595,6 +607,8 @@ Raises
 ValueError
     Byte count or resolved dtype doesn't match this buffer.
 )doc")
+        .def("view", &PyBuffer::view, "shape"_a, "offset"_a = 0, "dtype"_a = nb::none(),
+             "Contiguous zero-copy view. Byte offsets are relative to this buffer.")
         .def("to_numpy", &PyBuffer::to_numpy, "dtype"_a = nb::none(),
              R"doc(
 A live NumPy view of this buffer's memory. Not a copy.

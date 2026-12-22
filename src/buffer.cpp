@@ -36,7 +36,14 @@ Buffer::Buffer(MTL::Device* device, void* external_ptr, size_t size_bytes) : siz
     }
 }
 
+Buffer::Buffer(const Buffer& parent, size_t offset, size_t size_bytes)
+    : buffer_(parent.buffer_), size_(size_bytes) {
+    if (offset > parent.size_ || size_bytes > parent.size_ - offset)
+        throw std::invalid_argument("buffer view exceeds parent bounds");
+    offset_ = parent.offset_ + offset;
+}
+
 Buffer::~Buffer() = default;
 Buffer::Buffer(Buffer&& other) noexcept = default;
 
-void* Buffer::contents() const { return buffer_->contents(); }
+void* Buffer::contents() const { return static_cast<char*>(buffer_->contents()) + offset_; }

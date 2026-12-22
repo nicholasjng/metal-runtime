@@ -142,6 +142,11 @@ class Buffer:
             Byte count or resolved dtype doesn't match this buffer.
         """
 
+    def view(
+        self, shape: Sequence[int], offset: int = 0, dtype: str | None = None
+    ) -> Buffer:
+        """Contiguous zero-copy view. Byte offsets are relative to this buffer."""
+
     def to_numpy(self, dtype: str | None = None) -> NDArray:
         """
         A live NumPy view of this buffer's memory. Not a copy.

@@ -107,6 +107,11 @@ MR_EXPORT MRStatus mr_batch_recycle(MRBatch* batch, MRBuffer* buffer, char** err
 // launches. Wait for conflicting GPU work before accessing the bytes on CPU.
 MR_EXPORT MRStatus mr_buffer_alloc(size_t size_bytes, MRBuffer** out_buffer, char** out_err_msg);
 
+// A bounded alias with its own handle. Offsets are relative to the parent.
+// Release either handle first. Keep external storage alive for all aliases.
+MR_EXPORT MRStatus mr_buffer_view(MRBuffer* parent, size_t offset, size_t bytes, MRBuffer** out,
+                                  char** error);
+
 // Logical view, including the offset for wrapped memory. For a fallback copy,
 // this addresses the copy. NULL handles return NULL and 0 respectively.
 MR_EXPORT void* mr_buffer_contents(const MRBuffer* buffer);

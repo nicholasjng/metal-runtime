@@ -138,7 +138,8 @@ void validate(const Launch& launch, bool non_uniform, size_t max_threadgroup_mem
 
     if (launch.indirect_grid) {
         size_t size = launch.indirect_grid->size();
-        if (launch.indirect_offset % 4 != 0 || launch.indirect_offset > size ||
+        if ((launch.indirect_grid->offset() + launch.indirect_offset) % 4 != 0 ||
+            launch.indirect_offset > size ||
             kIndirectArgumentsSize > size - launch.indirect_offset) {
             throw std::invalid_argument(
                 "dispatch: indirect grid arguments need " + std::to_string(kIndirectArgumentsSize) +
@@ -266,11 +267,12 @@ void CommandBatch::encode_locked(const Launch& launch) {
         buffers_[1] != launch.buffers[1].buffer->handle()) {
         for (const auto& [buffer, offset] : launch.buffers) {
             buffers_[index] = buffer->handle();
-            offsets_[index++] = offset;
+            offsets_[index++] = buffer->offset() + offset;
         }
         encoder_->setBuffers(buffers_, offsets_, NS::Range::Make(0, index));
     } else {
-        for (const auto& [buffer, offset] : launch.buffers) {
+        for (const auto& [buffer, relative] : launch.buffers) {
+            const size_t offset = buffer->offset() + relative;
             if (buffers_[index] != buffer->handle()) {
                 encoder_->setBuffer(buffer->handle(), offset, index);
                 buffers_[index] = buffer->handle();
@@ -306,7 +308,8 @@ void CommandBatch::encode_locked(const Launch& launch) {
     const Dim3 tg = launch.threadgroup;
     MTL::Size mtl_tg = MTL::Size::Make(tg.x, tg.y, tg.z);
     if (launch.indirect_grid) {
-        encoder_->dispatchThreadgroups(launch.indirect_grid->handle(), launch.indirect_offset,
+        encoder_->dispatchThreadgroups(launch.indirect_grid->handle(),
+                                       launch.indirect_grid->offset() + launch.indirect_offset,
                                        mtl_tg);
     } else if (non_uniform_) {
         encoder_->dispatchThreads(MTL::Size::Make(grid.x, grid.y, grid.z), mtl_tg);

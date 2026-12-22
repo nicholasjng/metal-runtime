@@ -18,6 +18,9 @@ class MR_API Buffer {
     // keeps it alive and frees it after this Buffer is destroyed.
     Buffer(MTL::Device* device, void* external_ptr, size_t size_bytes);
 
+    // Bounded contiguous alias of the same Metal resource.
+    Buffer(const Buffer& parent, size_t offset, size_t size_bytes);
+    size_t offset() const { return offset_; }
     ~Buffer();
     Buffer(Buffer&& other) noexcept;
     Buffer(const Buffer&) = delete;
@@ -32,4 +35,5 @@ class MR_API Buffer {
    private:
     NS::SharedPtr<MTL::Buffer> buffer_;
     size_t size_ = 0;
+    size_t offset_ = 0;
 };

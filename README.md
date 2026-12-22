@@ -268,3 +268,12 @@ workload characteristics change. The cache includes the grid, device name,
 OS release, entry point, math mode and kernel limits. A cache hit skips
 execution and argument validation. Always dispatch the actual computation.
 Keep the shape in memory for hot loops.
+
+### Contiguous views
+
+`state = arena.view((128, 64), offset=4096, dtype="float32")` shares storage
+with its parent. Offsets are in bytes and relative to the parent view.
+The shape and dtype must fit inside the parent. NumPy, DLPack and Metal
+see the same slice. In C use `mr_buffer_view` and release each handle once.
+A view keeps pooled memory checked out. Kernel authors still control indexing
+inside the shader and must respect the logical bounds.

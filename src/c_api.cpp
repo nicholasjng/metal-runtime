@@ -5,6 +5,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -39,6 +40,9 @@ struct MRBuffer {
     bool owns_copy = false;        // true: buffer is a private copy, flush_to must run
     size_t logical_size = 0;       // excludes the enclosing page padding
     std::shared_ptr<PoolState> pool = {};
+    // Views keep pooled storage checked out even after the original is released.
+    MRBuffer* pooled_root = nullptr;
+    std::atomic<size_t> leases{1};
 };
 
 namespace {
@@ -191,6 +195,26 @@ MRStatus mr_buffer_alloc(size_t size_bytes, MRBuffer** out_buffer, char** out_er
     });
 }
 
+MRStatus mr_buffer_view(MRBuffer* parent, size_t offset, size_t bytes, MRBuffer** out,
+                        char** error) {
+    if (out) *out = nullptr;
+    return mr_guard(error, [&] {
+        if (!parent || !out || offset > parent->logical_size ||
+            bytes > parent->logical_size - offset)
+            throw std::invalid_argument("mr_buffer_view: invalid parent, output or range");
+        auto external = static_cast<char*>(parent->external_ptr);
+        auto root = parent->pool ? parent : parent->pooled_root;
+        *out = new MRBuffer{Buffer(parent->buffer, parent->external_offset + offset, bytes),
+                            external ? external + offset : nullptr,
+                            0,
+                            parent->owns_copy,
+                            bytes,
+                            {},
+                            root};
+        if (root) root->leases.fetch_add(1, std::memory_order_relaxed);
+    });
+}
+
 void* mr_buffer_contents(const MRBuffer* buffer) {
     if (!buffer) return nullptr;
     return static_cast<char*>(buffer->buffer.contents()) + buffer->external_offset;
@@ -313,8 +337,18 @@ MRStatus mr_pool_acquire(MRPool* pool, size_t bytes, MRBuffer** out, char** erro
 }
 
 void mr_release_buffer(MRBuffer* buffer) {
+    if (!buffer) return;
+    if (auto* root = buffer->pooled_root) {
+        delete buffer;
+        buffer = root;
+    }
+    if (!buffer->pool) {
+        delete buffer;
+        return;
+    }
+    if (buffer->leases.fetch_sub(1) != 1) return;
+    buffer->leases.store(1);
     std::unique_ptr<MRBuffer> owned(buffer);
-    if (!buffer || !buffer->pool) return;
     auto p = std::move(buffer->pool);
     std::lock_guard lock(p->mutex);
     size_t capacity = buffer->buffer.size();

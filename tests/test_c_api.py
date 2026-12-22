@@ -949,3 +949,26 @@ def test_tune_shape_c(lib):
         lib.mr_release_buffer(buf)
         lib.mr_release_pipeline(pipeline)
         lib.mr_release_library(library)
+
+
+def test_pool_retains_nested_views(lib):
+    ptr, size = ctypes.c_void_p, ctypes.c_size_t
+    lib.mr_pool_create.argtypes = [size, ptr, ptr]
+    lib.mr_pool_acquire.argtypes = [ptr, size, ptr, ptr]
+    lib.mr_release_pool.argtypes = [ptr]
+    lib.mr_buffer_view.argtypes = [ptr, size, size, ptr, ptr]
+    pool, root, a, b, other = (ptr() for _ in range(5))
+    assert lib.mr_pool_create(512, ctypes.byref(pool), None) == 0
+    assert lib.mr_pool_acquire(pool, 400, ctypes.byref(root), None) == 0
+    start = lib.mr_buffer_contents(root)
+    assert lib.mr_buffer_view(root, 16, 32, ctypes.byref(a), None) == 0
+    assert lib.mr_buffer_view(a, 16, 17, ctypes.byref(b), None) == 5
+    assert lib.mr_buffer_view(a, 16, 16, ctypes.byref(b), None) == 0
+    lib.mr_release_buffer(root)
+    lib.mr_release_buffer(a)
+    assert lib.mr_pool_acquire(pool, 400, ctypes.byref(other), None) == 0
+    assert lib.mr_buffer_contents(other) != start
+    assert lib.mr_buffer_contents(b) == start + 32
+    lib.mr_release_buffer(other)
+    lib.mr_release_buffer(b)
+    lib.mr_release_pool(pool)
