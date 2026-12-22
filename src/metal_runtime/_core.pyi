@@ -4,6 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Annotated, Any, Self
 
 import numpy
+import numpy.typing
 from numpy.typing import NDArray
 
 class MetalError(Exception):
@@ -84,6 +85,16 @@ class Buffer:
         Wait for GPU writes before reading the view. An explicit dtype must
         preserve element width. For bfloat16, request uint16 and reinterpret
         the result with ml_dtypes.bfloat16.
+        """
+
+    def __array__(
+        self, dtype: numpy.typing.DTypeLike | None = None, copy: bool | None = None
+    ) -> numpy.ndarray:
+        """
+        Return a writable view by default. Wait for GPU writes before reading.
+
+        A different dtype converts values. Set copy=False to reject conversions
+        that require a copy or copy=True for an independent snapshot.
         """
 
     def __dlpack__(

@@ -649,6 +649,21 @@ preserve element width. For bfloat16, request uint16 and reinterpret
 the result with ml_dtypes.bfloat16.
 )doc")
         .def(
+            "__array__",
+            [](const PyBuffer& b, nb::object dtype, nb::object copy) {
+                return nb::module_::import_("numpy").attr("asarray")(
+                    b.to_numpy(std::nullopt), "dtype"_a = dtype, "copy"_a = copy);
+            },
+            "dtype"_a = nb::none(), "copy"_a = nb::none(),
+            nb::sig("def __array__(self, dtype: numpy.typing.DTypeLike | None = None, "
+                    "copy: bool | None = None) -> numpy.ndarray"),
+            R"doc(
+Return a writable view by default. Wait for GPU writes before reading.
+
+A different dtype converts values. Set copy=False to reject conversions
+that require a copy or copy=True for an independent snapshot.
+)doc")
+        .def(
             "__dlpack__",
             // max_version is advisory: the spec allows an unversioned capsule.
             [](PyBuffer& b, nb::handle stream, nb::handle, nb::handle dl_device,

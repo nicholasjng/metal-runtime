@@ -34,11 +34,16 @@ print(buffer.to_numpy())  # [1. 2. 3. ... 16.]
 
 **Buffers.** `mr.Buffer(array)` uploads a C-contiguous host array (`bool`,
 `int8`-`int64`, `uint8`-`uint64`, `float16`, `float32`, `bfloat16`; `float64`
-is rejected). `.to_numpy()` reads back a live view of the same unified
-memory. Buffers also export through DLPack. The optional `dtype` argument
-reinterprets bytes without converting values. If your NumPy installation
-cannot export `ml_dtypes.bfloat16`, pass `array.view(np.uint16)` with
-`dtype="bfloat16"`.
+is rejected). Buffers also export through DLPack.
+
+Wait for GPU writes before reading a buffer. `np.asarray(buffer)` returns a
+writable view of shared memory. Use `copy=True` for a snapshot or `copy=False`
+to raise if the requested dtype requires a copy. `np.asarray(buffer, dtype=...)`
+converts values, while `buffer.to_numpy(dtype=...)` reinterprets bytes at
+the same element width.
+
+For bfloat16, upload with `mr.Buffer(array.view(np.uint16), dtype="bfloat16")`
+and read with `buffer.to_numpy(dtype="uint16").view(ml_dtypes.bfloat16)`.
 
 **Scalars.** Non-array kernel arguments go in `scalars`, bound after
 `buffers`, and are checked against the kernel's declared width:
