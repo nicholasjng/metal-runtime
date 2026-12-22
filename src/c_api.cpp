@@ -55,7 +55,6 @@ void set_error(char** out_err_msg, const std::string& message) {
     std::memcpy(*out_err_msg, message.c_str(), message.size() + 1);
 }
 
-// Maps exceptions to MRStatus.
 template <typename Fn>
 MRStatus mr_guard(char** out_err_msg, Fn&& fn) {
     AutoreleaseScope scope;
@@ -394,7 +393,6 @@ MRStatus mr_arena_reserve(MRBuffer* arena, size_t bytes, size_t alignment, size_
 
 namespace {
 
-// `who` names the entry point in error messages.
 void bind_arguments(Launch& launch, const MRBindings& args, const char* who) {
     if (args.buffer_count != launch.buffers.size() || args.scalar_count != launch.scalars.size() ||
         (args.buffer_count && (!args.buffers || !args.buffer_offsets)) ||
@@ -543,11 +541,11 @@ struct MRPlan {
     }
 
     void add(CommandBatch& batch, const MRBindings* args) {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::lock_guard lock(mutex);
         // Refresh every borrowed pointer before use, even after a failed replay.
         for (size_t i = 0; i < launches.size(); ++i)
             bind_arguments(launches[i], args[i], "mr_batch_add_plan");
-        std::lock_guard<std::mutex> batch_lock(batch.state_mutex_);
+        std::lock_guard batch_lock(batch.state_mutex_);
         batch.check_open();
         for (const auto& launch : launches) batch.encode_locked(launch);
     }

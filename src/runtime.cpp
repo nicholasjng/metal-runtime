@@ -58,7 +58,7 @@ void MetalRuntime::clear_library_cache() { libraries_.clear(); }
 void MetalRuntime::start_capture(const std::string& path) {
     if (path.empty()) throw std::invalid_argument("start_capture: output path must not be empty");
 
-    std::lock_guard<std::mutex> lock(capture_mutex_);
+    std::lock_guard lock(capture_mutex_);
     AutoreleaseScope scope;
     MTL::CaptureManager* manager = MTL::CaptureManager::sharedCaptureManager();
     if (manager->isCapturing()) {
@@ -83,7 +83,7 @@ void MetalRuntime::start_capture(const std::string& path) {
 }
 
 void MetalRuntime::stop_capture() {
-    std::lock_guard<std::mutex> lock(capture_mutex_);
+    std::lock_guard lock(capture_mutex_);
     if (!capture_started_) throw CaptureError("no capture started by metal_runtime is active");
     MTL::CaptureManager* manager = MTL::CaptureManager::sharedCaptureManager();
     if (!manager->isCapturing()) {
@@ -95,7 +95,7 @@ void MetalRuntime::stop_capture() {
 }
 
 bool MetalRuntime::is_capturing() const {
-    std::lock_guard<std::mutex> lock(capture_mutex_);
+    std::lock_guard lock(capture_mutex_);
     return MTL::CaptureManager::sharedCaptureManager()->isCapturing();
 }
 

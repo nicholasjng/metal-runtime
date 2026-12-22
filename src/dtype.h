@@ -13,8 +13,7 @@ struct DType {
     uint8_t bits = 32;
 
     size_t itemsize() const { return (size_t)(bits + 7) / 8; }
-    bool operator==(const DType& other) const { return code == other.code && bits == other.bits; }
-    bool operator!=(const DType& other) const { return !(*this == other); }
+    bool operator==(const DType&) const = default;
 };
 
 // Throws std::invalid_argument for an unsupported name.

@@ -13,7 +13,6 @@
 
 namespace {
 
-// Metal's ceiling on a setBytes argument.
 constexpr size_t kMaxInlineScalarBytes = 4096;
 
 // Threadgroup memory allocations are sized in 16-byte units.
@@ -35,8 +34,7 @@ size_t rounded_threadgroup_length(size_t length) {
            kThreadgroupMemoryAlignment;
 }
 
-// Host-side checks for what Metal would fault, abort or misbehave on. Check
-// order decides which error a launch with several faults reports.
+// Validate before encoding. Metal API validation can abort on bad bindings or sizes.
 void validate(const Launch& launch, bool non_uniform, size_t max_threadgroup_memory) {
     const ComputePipeline* pipeline = launch.pipeline;
     if (!pipeline) throw std::invalid_argument("dispatch: launch has no pipeline");
@@ -64,7 +62,6 @@ void validate(const Launch& launch, bool non_uniform, size_t max_threadgroup_mem
         throw std::invalid_argument("dispatch: " + std::to_string(binding_count) +
                                     " buffer bindings requested, but Metal allows at most 31");
     }
-    // A used binding the launch doesn't cover reads unbound memory.
     for (const BindingInfo& binding : pipeline->buffer_bindings()) {
         if (binding.index >= binding_count) {
             throw std::invalid_argument(
@@ -83,8 +80,7 @@ void validate(const Launch& launch, bool non_uniform, size_t max_threadgroup_mem
         }
     }
 
-    // Static and dynamic threadgroup memory share one budget; exceeding it
-    // downstream is a process abort (Metal API validation), not an error.
+    // Static and dynamic allocations share the device's per-group budget.
     size_t threadgroup_total = pipeline->static_threadgroup_memory_length();
     for (size_t length : launch.threadgroup_memory) {
         size_t rounded = rounded_threadgroup_length(length);
@@ -229,7 +225,7 @@ CommandBatch::CommandBatch(MetalRuntime& rt, bool concurrent)
     AutoreleaseScope scope;
     MTL::CommandQueue* queue = rt.queue();
 
-    // Both come back autoreleased and the batch outlives this pool, so retain.
+    // The batch outlives this autorelease pool.
     command_buffer_ = NS::RetainPtr(queue->commandBuffer());
     if (!command_buffer_) {
         throw DispatchError("could not create a Metal command buffer");
@@ -245,7 +241,7 @@ CommandBatch::CommandBatch(MetalRuntime& rt, MTL::CommandBuffer* external)
 
 void CommandBatch::pin(const Buffer& b) {
     const auto& lease = b.lease();
-    if (!lease || pinned_.count(lease.get())) return;
+    if (!lease || pinned_.contains(lease.get())) return;
     // Metal retains the MTLBuffer but cannot see the pool's reuse policy.
     command_buffer_->addCompletedHandler(
         [owner = lease](MTL::CommandBuffer*) mutable { owner.reset(); });
@@ -328,7 +324,7 @@ void CommandBatch::check_open() const {
 }
 
 void CommandBatch::add(const Launch& launch) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     check_open();
     validate(launch, non_uniform_, max_threadgroup_memory_);
     encode_locked(launch);
@@ -342,8 +338,7 @@ void CommandBatch::encode_locked(const Launch& launch) {
         encoder_->setComputePipelineState(pipeline_);
     }
     NS::UInteger index = 0;
-    // A wide, changing argument list amortizes setBuffers. Keep the
-    // individual state cache for fixed bindings and offset-only updates.
+    // Batch wide updates when both leading buffers change. Otherwise reuse unchanged slots.
     if (launch.buffers.size() >= 8 && buffers_[0] != launch.buffers.front().buffer->handle() &&
         buffers_[1] != launch.buffers[1].buffer->handle()) {
         for (const auto& [buffer, offset] : launch.buffers) {
@@ -416,7 +411,7 @@ void FixedPlan::replay(CommandBatch& batch) const {
 }
 
 void CommandBatch::barrier() {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     if (committed_ || discarded_) {
         throw DispatchError(std::string("cannot add a barrier to a batch that has already been ") +
                             (committed_ ? "committed" : "discarded"));
@@ -425,7 +420,7 @@ void CommandBatch::barrier() {
 }
 
 void CommandBatch::on_complete(std::function<void(bool)> handler) {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     check_open();
     command_buffer_->addCompletedHandler([handler = std::move(handler)](MTL::CommandBuffer* cb) {
         AutoreleaseScope scope;
@@ -434,7 +429,7 @@ void CommandBatch::on_complete(std::function<void(bool)> handler) {
 }
 
 bool CommandBatch::poll() {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     if (!committed_) return false;
     auto status = command_buffer_->status();
     if (status == MTL::CommandBufferStatusError)
@@ -443,7 +438,7 @@ bool CommandBatch::poll() {
 }
 
 void CommandBatch::commit() {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     commit_locked();
 }
 
@@ -459,16 +454,15 @@ void CommandBatch::commit_locked() {
 
 void CommandBatch::wait() {
     {
-        std::lock_guard<std::mutex> lock(state_mutex_);
+        std::lock_guard lock(state_mutex_);
         commit_locked();
     }
     {
-        // Every caller blocks; waitUntilCompleted returns at once on a finished buffer.
         AutoreleaseScope scope;
         command_buffer_->waitUntilCompleted();
     }
 
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     if (!gpu_time_) {
         metrics_.gpu_start = command_buffer_->GPUStartTime();
         metrics_.gpu_end = command_buffer_->GPUEndTime();
@@ -481,7 +475,7 @@ void CommandBatch::wait() {
 }
 
 void CommandBatch::discard() {
-    std::lock_guard<std::mutex> lock(state_mutex_);
+    std::lock_guard lock(state_mutex_);
     if (committed_ || discarded_) return;
     discarded_ = true;
 

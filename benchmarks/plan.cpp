@@ -1,4 +1,4 @@
-// Native encoding only. Build with clang++ -O3 -std=c++17 -Isrc benchmarks/plan.cpp
+// Native encoding only. Build with clang++ -O3 -std=c++20 -Isrc benchmarks/plan.cpp
 // -L<library_dir> -lmetal_runtime -Wl,-rpath,<library_dir> -o /tmp/plan
 #include <algorithm>
 #include <chrono>

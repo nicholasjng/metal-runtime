@@ -143,7 +143,7 @@ class MR_API CommandBatch {
 
     // Device-side execution seconds for the whole batch; set by wait().
     std::optional<double> gpu_time() const {
-        std::lock_guard<std::mutex> lock(state_mutex_);
+        std::lock_guard lock(state_mutex_);
         return gpu_time_;
     }
 
@@ -162,7 +162,7 @@ class MR_API CommandBatch {
     bool concurrent_;
     NS::SharedPtr<MTL::BlitCommandEncoder> blit_;
 
-    // Declaration order: the encoder is released before its command buffer.
+    // End open encoders before releasing the command buffer.
     NS::SharedPtr<MTL::CommandBuffer> command_buffer_;
     NS::SharedPtr<MTL::ComputeCommandEncoder> encoder_;
     // The command buffer retains encoded resources for the lifetime of this encoder.

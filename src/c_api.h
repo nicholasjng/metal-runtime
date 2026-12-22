@@ -1,8 +1,4 @@
-// C entry point into metal-runtime for callers without Python or the GIL,
-// such as an XLA FFI handler. Opaque handles and POD structs only.
-//
-// Compile once (mr_compile_library + mr_get_pipeline), hold the handles for
-// the process lifetime, release at teardown.
+// C ABI for compiling Metal kernels and submitting work without Python.
 #pragma once
 
 #include <stddef.h>

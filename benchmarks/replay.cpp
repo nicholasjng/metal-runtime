@@ -1,5 +1,5 @@
 // Compare 64 serial dependent increments and changing 8-buffer bindings.
-// clang++ -O3 -std=c++17 -Isrc -I<metal-cpp> benchmarks/replay.cpp src/metal.cpp
+// clang++ -O3 -std=c++20 -Isrc -I<metal-cpp> benchmarks/replay.cpp src/metal.cpp
 // -framework Metal -framework Foundation -o /tmp/replay
 #include <algorithm>
 #include <chrono>

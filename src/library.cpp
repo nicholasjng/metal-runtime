@@ -1,11 +1,11 @@
 #include "library.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <map>
-#include <type_traits>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -65,7 +65,6 @@ MTL::CompileOptions* build_options(const CompileOptions& options) {
     return mtl_options;
 }
 
-// The scalar MSL types a function constant can have.
 struct ConstantType {
     MTL::DataType mtl;
     DType dtype;
@@ -115,13 +114,7 @@ ConstantBytes to_bytes(T value) {
 // `v` as a T, or an error naming the declared type if it doesn't fit.
 template <typename T>
 ConstantBytes int_to_bytes(int64_t v, const std::string& name, const char* msl_name) {
-    bool fits;
-    if constexpr (std::is_signed_v<T>) {
-        fits = v >= std::numeric_limits<T>::min() && v <= std::numeric_limits<T>::max();
-    } else {
-        fits = v >= 0 && (uint64_t)v <= std::numeric_limits<T>::max();
-    }
-    if (!fits) {
+    if (!std::in_range<T>(v)) {
         throw MSLCompileError("function constant '" + name + "' = " + std::to_string(v) +
                               " is out of range for declared type '" + msl_name + "'");
     }
@@ -183,7 +176,7 @@ ConstantBytes coerce(const FunctionConstant& c, MTL::DataType declared) {
     }
 }
 
-// Injective, like CompileOptions::cache_key.
+// Include scalar type and exact bits so values such as +0 and -0 have distinct keys.
 std::string pipeline_key(const std::string& name, const FunctionConstants& constants) {
     std::string key = std::to_string(name.size()) + ":" + name;
     for (const FunctionConstant& c : constants) {
@@ -193,8 +186,7 @@ std::string pipeline_key(const std::string& name, const FunctionConstants& const
         } else if (const int64_t* i = std::get_if<int64_t>(&c.value)) {
             key += "I" + std::to_string(*i);
         } else if (const double* f = std::get_if<double>(&c.value)) {
-            uint64_t bits;
-            std::memcpy(&bits, f, sizeof(bits));
+            const auto bits = std::bit_cast<uint64_t>(*f);
             key += "F" + std::to_string(bits);
         } else {
             const auto& exact = std::get<FunctionConstant::ExactScalar>(c.value);
@@ -232,7 +224,7 @@ NS::SharedPtr<MTL::Function> Library::create_specialized(const std::string& name
     if (!probe) throw MSLFunctionNotFoundError("no such MSL function: " + name);
     std::map<std::string, DeclaredConstant> declared = read_declared(probe.get());
 
-    // No constants declared, none provided: the probe *is* the function.
+    // Reuse the reflection probe when the function needs no specialization.
     if (declared.empty() && constants.empty()) return probe;
 
     // Metal silently accepts an unset required constant (it specializes to an
@@ -250,7 +242,7 @@ NS::SharedPtr<MTL::Function> Library::create_specialized(const std::string& name
     }
     std::string unknown;
     for (const FunctionConstant& c : constants) {
-        if (!declared.count(c.name)) {
+        if (!declared.contains(c.name)) {
             unknown += unknown.empty() ? "'" : ", '";
             unknown += c.name + "'";
         }
