@@ -310,19 +310,52 @@ class PyPool {
     }
 };
 
+struct Argument {
+    std::string kind;
+    std::string dtype;
+    Argument(const std::string& kind, const std::string& dtype) : kind(kind), dtype(dtype) {
+        if (kind != "read" && kind != "write" && kind != "readwrite" && kind != "scalar")
+            throw std::invalid_argument("invalid argument access");
+        dtype_from_name(dtype);
+    }
+};
+using Signature = std::optional<std::vector<Argument>>;
+
 class PyKernel {
    public:
     PyKernel(const std::string& msl_source, const std::string& function_name, MathMode math_mode,
-             const std::map<std::string, std::string>& defines, const nb::dict& constants)
-        : math_mode_(math_mode),
+             const std::map<std::string, std::string>& defines, const nb::dict& constants,
+             Signature signature)
+        : signature_(std::move(signature)),
+          math_mode_(math_mode),
           library_(runtime().library_for(msl_source, CompileOptions{math_mode, defines})),
-          pipeline_(library_->pipeline_for(function_name, parse_constants(constants))) {}
+          pipeline_(library_->pipeline_for(function_name, parse_constants(constants))) {
+        if (!signature_) return;
+        bool scalar = false;
+        if (signature_->size() > 31) throw std::invalid_argument("too many signature arguments");
+        for (size_t i = 0; i < signature_->size(); ++i) {
+            const auto& arg = signature_->at(i);
+            if (arg.kind == "scalar")
+                scalar = true;
+            else if (scalar)
+                throw std::invalid_argument("signature buffers must precede scalars");
+            if (arg.kind == "read" || arg.kind == "scalar") {
+                for (const auto& binding : pipeline_->buffer_bindings())
+                    if (binding.index == i && !(pipeline_->read_only_slots() & (uint32_t{1} << i)))
+                        throw std::invalid_argument(
+                            "signature marks writable Metal argument read-only");
+            }
+        }
+    }
+
+    const Signature& signature() const { return signature_; }
 
     MathMode math_mode() const { return math_mode_; }
     ComputePipeline& pipeline() { return *pipeline_; }
     const std::string& function_name() const { return pipeline_->label(); }
 
    private:
+    Signature signature_;
     MathMode math_mode_;
     std::shared_ptr<Library> library_;  // held: the library cache evicts
     std::shared_ptr<ComputePipeline> pipeline_;
@@ -368,6 +401,9 @@ PreparedLaunch prepare(PyKernel& kernel, const GridArg& grid,
                         : kernel.pipeline().default_threadgroup(prepared.launch.grid);
     }
 
+    const auto& sig = kernel.signature();
+    if (sig && sig->size() != buffers.size() + prepared.scalars.size())
+        throw std::invalid_argument("signature argument count mismatch");
     prepared.launch.buffers.reserve(buffers.size());
     for (const BufferArg& arg : buffers) {
         PyBuffer* buffer = nullptr;
@@ -380,6 +416,13 @@ PreparedLaunch prepare(PyKernel& kernel, const GridArg& grid,
             offset = o;
         }
         if (!buffer) throw std::invalid_argument("buffers contains None");
+        if (sig) {
+            size_t i = prepared.launch.buffers.size();
+            const auto& arg = (*sig)[i];
+            if (arg.kind == "scalar" || arg.dtype != buffer->dtype() ||
+                offset % dtype_from_name(arg.dtype).itemsize())
+                throw std::invalid_argument("signature mismatch at buffer " + std::to_string(i));
+        }
         prepared.launch.buffers.push_back({buffer->buffer(), offset});
         prepared.keepalive.push_back(nb::find(*buffer));
     }
@@ -388,6 +431,12 @@ PreparedLaunch prepare(PyKernel& kernel, const GridArg& grid,
     for (size_t i = 0; i < prepared.scalars.size(); ++i) {
         const HostArray& scalar = prepared.scalars[i];
         check_scalar_dtype(scalar, i);
+        if (sig) {
+            const auto& arg = (*sig)[buffers.size() + i];
+            if (arg.kind != "scalar" || scalar.size() != 1 ||
+                dtype_from_name(arg.dtype) != from_dlpack(scalar.dtype()))
+                throw std::invalid_argument("signature mismatch at scalar " + std::to_string(i));
+        }
         prepared.launch.scalars.push_back({scalar.data(), scalar.nbytes()});
     }
     return prepared;
@@ -739,11 +788,16 @@ TypeError
         .def("empty", &PyPool::empty, "shape"_a, "dtype"_a = "float32",
              "Acquire uninitialized shared storage. All aliases keep it checked out.")
         .def("stats", &PyPool::stats);
+    nb::class_<Argument>(m, "Argument")
+        .def(nb::init<const std::string&, const std::string&>(), "kind"_a, "dtype"_a)
+        .def_ro("kind", &Argument::kind)
+        .def_ro("dtype", &Argument::dtype);
     nb::class_<PyKernel>(m, "Kernel")
         .def(nb::init<const std::string&, const std::string&, MathMode,
-                      const std::map<std::string, std::string>&, const nb::dict&>(),
+                      const std::map<std::string, std::string>&, const nb::dict&, Signature>(),
              "msl_source"_a, "function_name"_a, "math_mode"_a = MathMode::Fast,
              "defines"_a = std::map<std::string, std::string>(), "constants"_a = nb::dict(),
+             "signature"_a = nb::none(),
              R"doc(
 Compile MSL source into a dispatchable kernel.
 
@@ -766,6 +820,7 @@ CompileError
 FunctionNotFoundError
     function_name isn't in msl_source.
 )doc")
+        .def_prop_ro("signature", &PyKernel::signature, nb::rv_policy::copy)
         .def_prop_ro("function_name", &PyKernel::function_name, "Entry point name.")
         .def_prop_ro("math_mode", &PyKernel::math_mode, "Compiled math mode.")
         .def_prop_ro(

@@ -346,3 +346,10 @@ and batches. Launch is unsafe because the caller must verify MSL indexing,
 argument layout and race freedom. Submitting moves the buffers into a
 submission. Use `.wait()?` or `.await?` to regain host access. The raw
 crate exposes heterogeneous bindings, scalar parameters and prepared plans.
+
+Use `mr.Kernel(source, "axpy", signature=[mr.ReadWrite("float32"),
+mr.Read("float32"), mr.Scalar("float32"), mr.Scalar("uint32")])` to check
+argument order, count, buffer dtype and alignment, and scalar dtype and
+width. Read-only declarations must agree with reflection for used slots.
+Write and read-write labels describe caller intent. The runtime cannot
+infer indexing safety, alias freedom or the shader's full type contract.

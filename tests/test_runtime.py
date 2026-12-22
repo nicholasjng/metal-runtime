@@ -1659,3 +1659,30 @@ def test_python_pool_views_and_async_blits():
     del alias
     gc.collect()
     assert pool.stats()["retained_bytes"] == 4096
+
+
+def test_kernel_signature_checks_replay_arguments():
+    signature = [
+        mr.ReadWrite("float32"),
+        mr.Read("float32"),
+        mr.Scalar("float32"),
+        mr.Scalar("uint32"),
+    ]
+    kernel = mr.Kernel(_AXPY_SOURCE, "axpy", signature=signature)
+    x = mr.Buffer(np.ones(4, np.float32))
+    y = mr.Buffer.zeros([4])
+    mr.run(kernel, 4, buffers=[y, x], scalars=[np.float32(2), np.uint32(4)])
+    np.testing.assert_array_equal(y.to_numpy(), 2)
+    assert kernel.signature is not None
+    assert kernel.signature[1].kind == "read"
+    with pytest.raises(ValueError, match="signature"):
+        mr.Plan().add(kernel, 4, buffers=[y, x], scalars=[np.uint32(2), np.uint32(4)])
+    with pytest.raises(ValueError, match="signature"):
+        mr.run(
+            kernel,
+            4,
+            buffers=[y, x.view([4], dtype="uint32")],
+            scalars=[np.float32(2), np.uint32(4)],
+        )
+    with pytest.raises(ValueError, match="signature"):
+        mr.Kernel(_ADD_ONE_SOURCE, "add_one", signature=[mr.Read("float32")])

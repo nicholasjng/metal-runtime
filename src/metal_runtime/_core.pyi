@@ -224,6 +224,13 @@ class BufferPool:
 
     def stats(self) -> dict: ...
 
+class Argument:
+    def __init__(self, kind: str, dtype: str) -> None: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def dtype(self) -> str: ...
+
 class Kernel:
     def __init__(
         self,
@@ -232,6 +239,7 @@ class Kernel:
         math_mode: MathMode = MathMode.FAST,
         defines: Mapping[str, str] = {},
         constants: dict = {},
+        signature: Sequence[Argument] | None = None,
     ) -> None:
         """
         Compile MSL source into a dispatchable kernel.
@@ -256,6 +264,8 @@ class Kernel:
             function_name isn't in msl_source.
         """
 
+    @property
+    def signature(self) -> list[Argument] | None: ...
     @property
     def function_name(self) -> str:
         """Entry point name."""

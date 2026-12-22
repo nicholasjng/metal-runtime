@@ -2,6 +2,7 @@ import contextlib
 from collections.abc import Generator
 
 from metal_runtime._core import (
+    Argument,
     Buffer,
     BufferPool,
     CaptureError,
@@ -36,6 +37,7 @@ from metal_runtime.tuning import tune_cached
 
 __all__ = [
     "DEFAULT_INCLUDES",
+    "Argument",
     "Batch",
     "BoundProgram",
     "Buffer",
@@ -55,7 +57,11 @@ __all__ = [
     "PipelineBuildError",
     "Plan",
     "Program",
+    "Read",
+    "ReadWrite",
+    "Scalar",
     "Slot",
+    "Write",
     "__version__",
     "assemble",
     "clear_library_cache",
@@ -83,3 +89,19 @@ def Capture(path: str) -> Generator[None, None, None]:
         yield
     finally:
         stop_capture()
+
+
+def Read(dtype: str) -> Argument:
+    return Argument("read", dtype)
+
+
+def Write(dtype: str) -> Argument:
+    return Argument("write", dtype)
+
+
+def ReadWrite(dtype: str) -> Argument:
+    return Argument("readwrite", dtype)
+
+
+def Scalar(dtype: str) -> Argument:
+    return Argument("scalar", dtype)
