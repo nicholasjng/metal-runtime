@@ -23,6 +23,8 @@ class Batch(_Batch):
 
 
 class Event:
+    """A submitted batch. Await it or call wait() before reading its outputs."""
+
     def __init__(self, batch: _Batch):
         self._batch = batch
         self._record: Record | None = None
@@ -32,6 +34,7 @@ class Event:
         return self._batch.done()
 
     def wait(self) -> None:
+        """Block until completion and propagate any GPU error."""
         if self._record is None:
             self._batch.wait()
         else:

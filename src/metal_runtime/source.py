@@ -1,7 +1,4 @@
-"""MSL sources assembled from labeled fragments. `#line` markers make
-Metal's diagnostics name the fragment, e.g. `body:12:5: error: ...`,
-instead of a line in the concatenated blob.
-"""
+"""Assemble MSL fragments while preserving file names and line numbers in diagnostics."""
 
 from __future__ import annotations
 
@@ -22,7 +19,6 @@ class Fragment:
     text: str
 
 
-# What nearly every kernel includes: `assemble(DEFAULT_INCLUDES, body)`.
 DEFAULT_INCLUDES = Fragment("includes", "#include <metal_stdlib>")
 
 

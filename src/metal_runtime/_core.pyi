@@ -7,7 +7,7 @@ import numpy
 from numpy.typing import NDArray
 
 class MetalError(Exception):
-    """Base class of every metal_runtime error."""
+    """Base class for Metal runtime failures."""
 
 class DeviceError(MetalError): ...
 class CompileError(MetalError): ...
@@ -18,54 +18,24 @@ class CaptureError(MetalError): ...
 
 def start_capture(path: str) -> None:
     """
-    Start capturing command buffers submitted to this runtime's Metal device.
-
-    Parameters
-    ----------
-    path : str
-        Destination path for the .gputrace document.
-
-    Raises
-    ------
-    CaptureError
-        Capture is already active, unsupported, or could not be started.
+    Capture Metal commands to a .gputrace file. Only one capture can run at a time.
     """
 
 def stop_capture() -> None:
-    """Stop the active Metal trace capture and write its GPU trace document."""
+    """Finish the trace started by start_capture()."""
 
 def is_capturing() -> bool:
-    """Whether a Metal trace capture is currently active in this process."""
+    """Return whether this process is capturing a Metal trace."""
 
 def device_info() -> dict:
-    """
-    Device capabilities and limits.
-
-    Returns
-    -------
-    dict
-        Keys: name, unified_memory, recommended_max_working_set_size,
-        max_threads_per_threadgroup, max_threadgroup_memory_length,
-        max_buffer_length, supports_non_uniform_threadgroups.
-    """
+    """Return the device name, memory limits and threadgroup capabilities."""
 
 def library_cache_size() -> int:
-    """
-    Number of compiled MSL libraries currently cached.
-
-    Returns
-    -------
-    int
-    """
+    """Return the number of cached Metal libraries."""
 
 def set_library_cache_limit(limit: int) -> None:
     """
-    Cap the library cache size, evicting least-recently-used entries.
-
-    Parameters
-    ----------
-    limit : int
-        0 disables eviction.
+    Evict least recently used libraries above this limit. Zero disables eviction.
     """
 
 def clear_library_cache() -> None:
@@ -78,48 +48,19 @@ class Buffer:
         dtype: str | None = None,
     ) -> None:
         """
-        Upload a NumPy array into a new device buffer.
+        Copy a C-contiguous array into shared Metal storage.
 
-        Parameters
-        ----------
-        array : numpy.ndarray
-            C-contiguous, any dtype Metal can address; float64 is rejected.
-        dtype : str, optional
-            Relabels the array's bytes rather than converting them (`.view`
-            semantics). Element width must match.
+        An explicit dtype reinterprets the bytes and must have the same element
+        width as the array. Metal does not support float64.
         """
 
     @staticmethod
     def zeros(shape: Sequence[int], dtype: str = "float32") -> Buffer:
-        """
-        Allocate a zero-filled buffer without an upload.
-
-        Parameters
-        ----------
-        shape : Sequence[int]
-        dtype : str, optional
-            Defaults to "float32".
-
-        Returns
-        -------
-        Buffer
-        """
+        """Allocate a buffer and set every byte to zero."""
 
     @staticmethod
     def empty(shape: Sequence[int], dtype: str = "float32") -> Buffer:
-        """
-        Allocate an uninitialized buffer: no upload, no zero-fill.
-
-        Parameters
-        ----------
-        shape : Sequence[int]
-        dtype : str, optional
-            Defaults to "float32".
-
-        Returns
-        -------
-        Buffer
-        """
+        """Allocate uninitialized storage. Write every element before reading it."""
 
     def copy_from(
         self,
@@ -127,43 +68,22 @@ class Buffer:
         dtype: str | None = None,
     ) -> None:
         """
-        Refill this buffer's allocation in place.
+        Overwrite the buffer from a contiguous array of the same byte count.
 
-        Parameters
-        ----------
-        array : numpy.ndarray
-            Byte count must match this buffer's; shape may differ.
-        dtype : str, optional
-            Relabels rather than converts, like the constructor.
-
-        Raises
-        ------
-        ValueError
-            Byte count or resolved dtype doesn't match this buffer.
+        The shape may differ. The array dtype, after any reinterpretation,
+        must match the buffer dtype.
         """
 
-    def view(
-        self, shape: Sequence[int], offset: int = 0, dtype: str | None = None
-    ) -> Buffer:
+    def view(self, shape: Sequence[int], offset: int = 0, dtype: str | None = None) -> Buffer:
         """Contiguous zero-copy view. Byte offsets are relative to this buffer."""
 
     def to_numpy(self, dtype: str | None = None) -> NDArray:
         """
-        A live NumPy view of this buffer's memory. Not a copy.
+        Return a writable NumPy view of the shared storage.
 
-        Parameters
-        ----------
-        dtype : str, optional
-            Relabels the bytes on the way out; element width must match.
-
-        Returns
-        -------
-        numpy.ndarray
-
-        Raises
-        ------
-        TypeError
-            dtype is bfloat16, which NumPy has no native dtype for.
+        Wait for GPU writes before reading the view. An explicit dtype must
+        preserve element width. For bfloat16, request uint16 and reinterpret
+        the result with ml_dtypes.bfloat16.
         """
 
     def __dlpack__(
@@ -174,14 +94,10 @@ class Buffer:
         dl_device: tuple[int, int] | None = None,
         copy: bool | None = None,
     ) -> Any:
-        """
-        DLPack capsule for this buffer's memory. Zero-copy and unversioned; only CPU export (stream=None, dl_device=(1, 0)) without a copy is supported.
-        """
+        """Export shared storage as an unversioned, zero-copy CPU DLPack capsule."""
 
     def __dlpack_device__(self) -> tuple:
-        """
-        DLPack device tuple: (kDLCPU, 0), since Metal's shared storage is host-addressable.
-        """
+        """Return (kDLCPU, 0) for CPU-accessible shared storage."""
 
     @property
     def shape(self) -> tuple:
@@ -206,13 +122,11 @@ class MathMode(enum.StrEnum):
 
     SAFE = "safe"
     """
-    IEEE semantics. Required for compensated summation and double-single arithmetic, whose error terms FAST is free to fold away.
+    Preserve rounding errors needed by compensated and double-single arithmetic.
     """
 
     RELAXED = "relaxed"
-    """
-    Permits reassociation like FAST (so it also deletes compensated arithmetic), but keeps infinities and NaNs well-defined instead of assuming they never occur.
-    """
+    """Allow reassociation while preserving infinities and NaNs on macOS 15+."""
 
     FAST = "fast"
     """Metal's default: permits reassociation and flushes denormals."""
@@ -222,7 +136,8 @@ class BufferPool:
     def empty(self, shape: Sequence[int], dtype: str = "float32") -> Buffer:
         """Acquire uninitialized shared storage. All aliases keep it checked out."""
 
-    def stats(self) -> dict: ...
+    def stats(self) -> dict:
+        """Return allocation counts and active, peak and idle bytes."""
 
 class Argument:
     def __init__(self, kind: str, dtype: str) -> None: ...
@@ -242,26 +157,12 @@ class Kernel:
         signature: Sequence[Argument] | None = None,
     ) -> None:
         """
-        Compile MSL source into a dispatchable kernel.
+        Compile the named entry point from Metal Shading Language source.
 
-        Parameters
-        ----------
-        msl_source : str
-        function_name : str
-            Entry point within `msl_source`.
-        math_mode : MathMode, optional
-            Defaults to FAST.
-        defines : Mapping[str, str], optional
-            Preprocessor macros, part of the library cache key.
-        constants : dict, optional
-            Function constant values, part of the pipeline cache key.
-
-        Raises
-        ------
-        CompileError
-            msl_source doesn't compile.
-        FunctionNotFoundError
-            function_name isn't in msl_source.
+        The library cache key includes the source, math mode and preprocessor
+        defines. Function constants specialize a pipeline within that library.
+        An optional signature checks buffers in binding order followed by scalars.
+        Use MathMode.SAFE when the algorithm relies on rounding error terms.
         """
 
     @property
@@ -284,9 +185,7 @@ class Kernel:
 
     @property
     def static_threadgroup_memory_length(self) -> int:
-        """
-        Bytes of threadgroup memory the kernel itself declares, before any dynamic threadgroup_memory passed to run().
-        """
+        """Static threadgroup storage in bytes, excluding dynamic allocations."""
 
 def tune_threadgroup(
     kernel: Kernel,
@@ -294,9 +193,7 @@ def tune_threadgroup(
     buffers: Sequence[Buffer | tuple[Buffer, int]] = [],
     scalars: Sequence[numpy.ndarray | numpy.generic] = [],
 ) -> int:
-    """
-    Repeatedly run a width-independent 1D kernel on replay-safe data and return a group width.
-    """
+    """Time several 1D group widths. Each trial runs on the supplied buffers."""
 
 def tune_shape(
     kernel: Kernel,
@@ -305,7 +202,7 @@ def tune_shape(
     scalars: Sequence[numpy.ndarray | numpy.generic] = [],
 ) -> list[int]:
     """
-    Repeatedly execute a shape-independent kernel and return three group dimensions.
+    Time group shapes on the supplied buffers and return the chosen XYZ dimensions.
     """
 
 def run(
@@ -318,32 +215,18 @@ def run(
     indirect_offset: int = 0,
 ) -> None:
     """
-    Dispatch one kernel launch and block until it completes.
+    Run one kernel and wait for completion.
 
-    Parameters
-    ----------
-    kernel : Kernel
-    grid : int or Sequence[int] or Buffer
-        Thread count per dimension, or a Buffer of three uint32
-        threadgroup counts for an indirect dispatch.
-    threadgroup : int or Sequence[int], optional
-        Explicit threadgroup size. None lets the runtime choose.
-    buffers : Sequence[Buffer or tuple[Buffer, int]], optional
-        Bind in order; a (Buffer, offset) tuple binds at a byte offset
-        into that buffer's allocation.
-    scalars : Sequence[numpy.ndarray or numpy.generic], optional
-        Bound inline with setBytes, after buffers.
-    threadgroup_memory : Sequence[int], optional
-        Byte size for each [[threadgroup(i)]] allocation.
-    indirect_offset : int, optional
-        Byte offset into `grid` when it is a Buffer.
+    For a direct launch, grid gives the number of threads per dimension.
+    Omit threadgroup to let the runtime choose its dimensions. For an
+    indirect launch, pass a buffer containing three uint32 group counts,
+    a byte offset in indirect_offset and an explicit threadgroup.
 
-    Raises
-    ------
-    ValueError
-        The launch doesn't satisfy the kernel's own binding reflection.
-    DispatchError
-        The GPU aborted the command buffer.
+    Pass buffers in binding order. A (buffer, offset) pair starts at the
+    given byte offset within that view. Inline scalars follow the buffers.
+    Each threadgroup_memory entry gives the byte count for one scratch slot.
+
+    Invalid bindings raise ValueError. GPU execution failures raise DispatchError.
     """
 
 class Plan:
@@ -365,13 +248,11 @@ class Plan:
 class Batch:
     def __init__(self, concurrent: bool = False) -> None:
         """
-        Encode several launches into one command buffer.
+        Encode commands into one Metal command buffer.
 
-        Parameters
-        ----------
-        concurrent : bool, optional
-            Lets independent launches overlap on the GPU; ordering then only
-            exists across barrier(). Defaults to False (serial).
+        Commands execute in order by default. With concurrent=True, separate
+        dependent launches with barrier(). A successful context manager exit
+        waits for completion. An exception discards unsubmitted work.
         """
 
     def add(
@@ -385,12 +266,7 @@ class Batch:
         indirect_offset: int = 0,
     ) -> None:
         """
-        Encode one launch into this batch. Same parameters as run().
-
-        Raises
-        ------
-        DispatchError
-            This batch has already been committed.
+        Encode a launch with the same arguments as run(). Submit the batch separately.
         """
 
     def copy(
@@ -403,18 +279,14 @@ class Batch:
     ) -> None:
         """Copy bytes, defaulting to the remainder of src. Overlap is invalid."""
 
-    def fill(
-        self, dst: Buffer, value: int = 0, size: int | None = None, offset: int = 0
-    ) -> None:
+    def fill(self, dst: Buffer, value: int = 0, size: int | None = None, offset: int = 0) -> None:
         """Repeat a byte value over a range, defaulting to the remainder of dst."""
 
     def add_plan(self, plan: Plan) -> None:
         """Encode the plan in order. The first replay seals the plan."""
 
     def barrier(self) -> None:
-        """
-        Order buffer writes across a concurrent batch. Meaningless on a serial (default) batch.
-        """
+        """Make earlier writes visible to later launches in a concurrent batch."""
 
     def done(self) -> bool:
         """Poll for GPU completion without submitting."""
@@ -424,12 +296,7 @@ class Batch:
 
     def wait(self) -> None:
         """
-        Commit if needed, then block until the GPU is done.
-
-        Raises
-        ------
-        DispatchError
-            The command buffer faulted.
+        Submit any pending commands and wait. GPU failures raise DispatchError.
         """
 
     @property
@@ -451,6 +318,4 @@ class Batch:
         exc_value: BaseException | None,
         traceback: types.TracebackType | None,
     ) -> None:
-        """
-        Waits on the batch if the body didn't raise; otherwise discards it without committing.
-        """
+        """Wait on success or discard uncommitted commands on error."""

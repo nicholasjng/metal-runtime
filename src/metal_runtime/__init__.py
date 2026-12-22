@@ -85,8 +85,7 @@ __version__ = "0.1.0"
 
 @contextlib.contextmanager
 def Capture(path: str) -> Generator[None, None, None]:
-    """Capture dispatches on the runtime's Metal device to a GPU trace
-    document at `path`. The capture stops even if the body raises."""
+    """Write a Metal trace to `path`, stopping capture even if the body raises."""
     start_capture(path)
     try:
         yield

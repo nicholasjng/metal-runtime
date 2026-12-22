@@ -36,7 +36,6 @@ namespace {
 
 using HostArray = nb::ndarray<nb::ro, nb::c_contig, nb::device::cpu>;
 
-// A bare int is the 1D case.
 using Extent = std::variant<size_t, std::vector<size_t>>;
 
 class PyBuffer;
@@ -44,7 +43,6 @@ class PyBuffer;
 // Host extents, or a Buffer of three uint32 threadgroup counts (indirect).
 using GridArg = std::variant<Extent, PyBuffer*>;
 
-// A buffer binding, optionally at a byte offset.
 using BufferArg = std::variant<PyBuffer*, std::pair<PyBuffer*, size_t>>;
 
 Dim3 to_dim3(size_t n, const char*) {
@@ -170,7 +168,6 @@ class PyBuffer {
         return PyBuffer(std::move(shape), dtype, Buffer(buffer_, offset, bytes));
     }
 
-    // Shape may differ, byte count may not.
     void copy_from(const HostArray& array, const std::optional<std::string>& dtype) {
         DType incoming = resolve_dtype(array, dtype);
         if (incoming != dtype_) {
@@ -244,7 +241,7 @@ class PyBuffer {
     Buffer buffer_;
 };
 
-// Python scalars coerce to the declared MSL type; a numpy scalar must match it exactly.
+// NumPy scalars carry an explicit width. Python scalars adopt the declared MSL type.
 FunctionConstants parse_constants(const nb::dict& constants) {
     FunctionConstants out;
     out.reserve(constants.size());
@@ -489,9 +486,9 @@ class PyBatch {
              const std::vector<size_t>& threadgroup_memory, size_t indirect_offset) {
         PreparedLaunch prepared = prepare(kernel, grid, threadgroup, buffers, std::move(scalars),
                                           threadgroup_memory, indirect_offset);
-        std::lock_guard<std::mutex> lock(keepalive_mutex_);
+        std::lock_guard lock(keepalive_mutex_);
         batch_.add(prepared.launch);
-        // Pinned once each until wait().
+        // Repeated bindings need only one Python reference per object.
         for (nb::object& obj : prepared.keepalive)
             keepalive_.try_emplace(obj.ptr(), std::move(obj));
     }
@@ -530,7 +527,7 @@ class PyBatch {
         // Decref outside the lock: finalizers may re-enter this batch.
         std::unordered_map<PyObject*, nb::object> released;
         {
-            std::lock_guard<std::mutex> lock(keepalive_mutex_);
+            std::lock_guard lock(keepalive_mutex_);
             released.swap(keepalive_);
         }
     }
@@ -584,7 +581,7 @@ NB_MODULE(_core, m) {
     // nanobind tries translators most-recent-first, so a derived exception
     // must be registered after its base.
     nb::object metal_error = nb::exception<MetalError>(m, "MetalError");
-    metal_error.attr("__doc__") = "Base class of every metal_runtime error.";
+    metal_error.attr("__doc__") = "Base class for Metal runtime failures.";
     nb::exception<NoDeviceError>(m, "DeviceError", metal_error);
     nb::object compile_error = nb::exception<MSLCompileError>(m, "CompileError", metal_error);
     nb::exception<MSLFunctionNotFoundError>(m, "FunctionNotFoundError", compile_error);
@@ -601,57 +598,22 @@ NB_MODULE(_core, m) {
 
     m.def(
         "start_capture", [](const std::string& path) { runtime().start_capture(path); }, "path"_a,
-        R"doc(
-Start capturing command buffers submitted to this runtime's Metal device.
-
-Parameters
-----------
-path : str
-    Destination path for the .gputrace document.
-
-Raises
-------
-CaptureError
-    Capture is already active, unsupported, or could not be started.
-)doc");
+        "Capture Metal commands to a .gputrace file. Only one capture can run at a time.");
     m.def(
         "stop_capture", []() { runtime().stop_capture(); },
-        "Stop the active Metal trace capture and write its GPU trace document.");
+        "Finish the trace started by start_capture().");
     m.def(
         "is_capturing", []() { return runtime().is_capturing(); },
-        "Whether a Metal trace capture is currently active in this process.");
+        "Return whether this process is capturing a Metal trace.");
 
     m.def("device_info", &device_info,
-          R"doc(
-Device capabilities and limits.
-
-Returns
--------
-dict
-    Keys: name, unified_memory, recommended_max_working_set_size,
-    max_threads_per_threadgroup, max_threadgroup_memory_length,
-    max_buffer_length, supports_non_uniform_threadgroups.
-)doc");
+          "Return the device name, memory limits and threadgroup capabilities.");
     m.def(
         "library_cache_size", []() { return runtime().library_cache_size(); },
-        R"doc(
-Number of compiled MSL libraries currently cached.
-
-Returns
--------
-int
-)doc");
+        "Return the number of cached Metal libraries.");
     m.def(
         "set_library_cache_limit", [](size_t limit) { runtime().set_library_cache_limit(limit); },
-        "limit"_a,
-        R"doc(
-Cap the library cache size, evicting least-recently-used entries.
-
-Parameters
-----------
-limit : int
-    0 disables eviction.
-)doc");
+        "limit"_a, "Evict least recently used libraries above this limit. Zero disables eviction.");
     m.def(
         "clear_library_cache", []() { runtime().clear_library_cache(); },
         "Drop every cached library.");
@@ -660,79 +622,31 @@ limit : int
         .def(nb::init<HostArray, const std::optional<std::string>&>(), "array"_a,
              "dtype"_a = nb::none(),
              R"doc(
-Upload a NumPy array into a new device buffer.
+Copy a C-contiguous array into shared Metal storage.
 
-Parameters
-----------
-array : numpy.ndarray
-    C-contiguous, any dtype Metal can address; float64 is rejected.
-dtype : str, optional
-    Relabels the array's bytes rather than converting them (`.view`
-    semantics). Element width must match.
+An explicit dtype reinterprets the bytes and must have the same element
+width as the array. Metal does not support float64.
 )doc")
         .def_static("zeros", &PyBuffer::zeros, "shape"_a, "dtype"_a = "float32",
-                    R"doc(
-Allocate a zero-filled buffer without an upload.
-
-Parameters
-----------
-shape : Sequence[int]
-dtype : str, optional
-    Defaults to "float32".
-
-Returns
--------
-Buffer
-)doc")
+                    "Allocate a buffer and set every byte to zero.")
         .def_static("empty", &PyBuffer::empty, "shape"_a, "dtype"_a = "float32",
-                    R"doc(
-Allocate an uninitialized buffer: no upload, no zero-fill.
-
-Parameters
-----------
-shape : Sequence[int]
-dtype : str, optional
-    Defaults to "float32".
-
-Returns
--------
-Buffer
-)doc")
+                    "Allocate uninitialized storage. Write every element before reading it.")
         .def("copy_from", &PyBuffer::copy_from, "array"_a, "dtype"_a = nb::none(),
              R"doc(
-Refill this buffer's allocation in place.
+Overwrite the buffer from a contiguous array of the same byte count.
 
-Parameters
-----------
-array : numpy.ndarray
-    Byte count must match this buffer's; shape may differ.
-dtype : str, optional
-    Relabels rather than converts, like the constructor.
-
-Raises
-------
-ValueError
-    Byte count or resolved dtype doesn't match this buffer.
+The shape may differ. The array dtype, after any reinterpretation,
+must match the buffer dtype.
 )doc")
         .def("view", &PyBuffer::view, "shape"_a, "offset"_a = 0, "dtype"_a = nb::none(),
              "Contiguous zero-copy view. Byte offsets are relative to this buffer.")
         .def("to_numpy", &PyBuffer::to_numpy, "dtype"_a = nb::none(),
              R"doc(
-A live NumPy view of this buffer's memory. Not a copy.
+Return a writable NumPy view of the shared storage.
 
-Parameters
-----------
-dtype : str, optional
-    Relabels the bytes on the way out; element width must match.
-
-Returns
--------
-numpy.ndarray
-
-Raises
-------
-TypeError
-    dtype is bfloat16, which NumPy has no native dtype for.
+Wait for GPU writes before reading the view. An explicit dtype must
+preserve element width. For bfloat16, request uint16 and reinterpret
+the result with ml_dtypes.bfloat16.
 )doc")
         .def(
             "__dlpack__",
@@ -762,12 +676,10 @@ TypeError
             nb::sig("def __dlpack__(self, *, stream: None = None, max_version: tuple[int, int] | "
                     "None = None, dl_device: tuple[int, int] | None = None, copy: bool | None = "
                     "None) -> typing.Any"),
-            "DLPack capsule for this buffer's memory. Zero-copy and unversioned; only CPU "
-            "export (stream=None, dl_device=(1, 0)) without a copy is supported.")
+            "Export shared storage as an unversioned, zero-copy CPU DLPack capsule.")
         .def(
             "__dlpack_device__", [](PyBuffer&) { return nb::make_tuple(1, 0); },
-            "DLPack device tuple: (kDLCPU, 0), since Metal's shared storage is "
-            "host-addressable.")
+            "Return (kDLCPU, 0) for CPU-accessible shared storage.")
         .def_prop_ro(
             "shape", [](const PyBuffer& b) { return nb::tuple(nb::cast(b.shape())); },
             "Array shape.")
@@ -783,12 +695,9 @@ TypeError
                         "How much freedom the Metal compiler has to rewrite floating-point "
                         "arithmetic.")
         .str_value("SAFE", MathMode::Safe, "safe",
-                   "IEEE semantics. Required for compensated summation and double-single "
-                   "arithmetic, whose error terms FAST is free to fold away.")
+                   "Preserve rounding errors needed by compensated and double-single arithmetic.")
         .str_value("RELAXED", MathMode::Relaxed, "relaxed",
-                   "Permits reassociation like FAST (so it also deletes compensated "
-                   "arithmetic), but keeps infinities and NaNs well-defined instead of "
-                   "assuming they never occur.")
+                   "Allow reassociation while preserving infinities and NaNs on macOS 15+.")
         .str_value("FAST", MathMode::Fast, "fast",
                    "Metal's default: permits reassociation and flushes denormals.");
 
@@ -796,7 +705,7 @@ TypeError
         .def(nb::init<size_t>(), "limit"_a)
         .def("empty", &PyPool::empty, "shape"_a, "dtype"_a = "float32",
              "Acquire uninitialized shared storage. All aliases keep it checked out.")
-        .def("stats", &PyPool::stats);
+        .def("stats", &PyPool::stats, "Return allocation counts and active, peak and idle bytes.");
     nb::class_<Argument>(m, "Argument")
         .def(nb::init<const std::string&, const std::string&>(), "kind"_a, "dtype"_a)
         .def_ro("kind", &Argument::kind)
@@ -808,26 +717,12 @@ TypeError
              "defines"_a = std::map<std::string, std::string>(), "constants"_a = nb::dict(),
              "signature"_a = nb::none(),
              R"doc(
-Compile MSL source into a dispatchable kernel.
+Compile the named entry point from Metal Shading Language source.
 
-Parameters
-----------
-msl_source : str
-function_name : str
-    Entry point within `msl_source`.
-math_mode : MathMode, optional
-    Defaults to FAST.
-defines : Mapping[str, str], optional
-    Preprocessor macros, part of the library cache key.
-constants : dict, optional
-    Function constant values, part of the pipeline cache key.
-
-Raises
-------
-CompileError
-    msl_source doesn't compile.
-FunctionNotFoundError
-    function_name isn't in msl_source.
+The library cache key includes the source, math mode and preprocessor
+defines. Function constants specialize a pipeline within that library.
+An optional signature checks buffers in binding order followed by scalars.
+Use MathMode.SAFE when the algorithm relies on rounding error terms.
 )doc")
         .def_prop_ro("signature", &PyKernel::signature, nb::rv_policy::copy)
         .def_prop_ro("function_name", &PyKernel::function_name, "Entry point name.")
@@ -843,8 +738,7 @@ FunctionNotFoundError
         .def_prop_ro(
             "static_threadgroup_memory_length",
             [](PyKernel& k) { return k.pipeline().static_threadgroup_memory_length(); },
-            "Bytes of threadgroup memory the kernel itself declares, before any "
-            "dynamic threadgroup_memory passed to run().")
+            "Static threadgroup storage in bytes, excluding dynamic allocations.")
         .def("__repr__",
              [](PyKernel& k) { return "Kernel(function_name='" + k.function_name() + "')"; });
 
@@ -862,8 +756,7 @@ FunctionNotFoundError
                 "scalars: Sequence[numpy.ndarray | numpy.generic] = []) -> int"),
         "kernel"_a, "grid"_a, "buffers"_a = std::vector<BufferArg>(),
         "scalars"_a = std::vector<HostArray>(),
-        "Repeatedly run a width-independent 1D kernel on replay-safe data and return a group "
-        "width.");
+        "Time several 1D group widths. Each trial runs on the supplied buffers.");
 
     m.def(
         "tune_shape",
@@ -880,39 +773,25 @@ FunctionNotFoundError
                 "-> list[int]"),
         "kernel"_a, "grid"_a, "buffers"_a = std::vector<BufferArg>(),
         "scalars"_a = std::vector<HostArray>(),
-        "Repeatedly execute a shape-independent kernel and return three group dimensions.");
+        "Time group shapes on the supplied buffers and return the chosen XYZ dimensions.");
 
     m.def("run", &run, nb::sig(kLaunchSignature), "kernel"_a, "grid"_a,
           "threadgroup"_a = nb::none(), "buffers"_a = std::vector<BufferArg>(),
           "scalars"_a = std::vector<HostArray>(), "threadgroup_memory"_a = std::vector<size_t>(),
           "indirect_offset"_a = 0,
           R"doc(
-Dispatch one kernel launch and block until it completes.
+Run one kernel and wait for completion.
 
-Parameters
-----------
-kernel : Kernel
-grid : int or Sequence[int] or Buffer
-    Thread count per dimension, or a Buffer of three uint32
-    threadgroup counts for an indirect dispatch.
-threadgroup : int or Sequence[int], optional
-    Explicit threadgroup size. None lets the runtime choose.
-buffers : Sequence[Buffer or tuple[Buffer, int]], optional
-    Bind in order; a (Buffer, offset) tuple binds at a byte offset
-    into that buffer's allocation.
-scalars : Sequence[numpy.ndarray or numpy.generic], optional
-    Bound inline with setBytes, after buffers.
-threadgroup_memory : Sequence[int], optional
-    Byte size for each [[threadgroup(i)]] allocation.
-indirect_offset : int, optional
-    Byte offset into `grid` when it is a Buffer.
+For a direct launch, grid gives the number of threads per dimension.
+Omit threadgroup to let the runtime choose its dimensions. For an
+indirect launch, pass a buffer containing three uint32 group counts,
+a byte offset in indirect_offset and an explicit threadgroup.
 
-Raises
-------
-ValueError
-    The launch doesn't satisfy the kernel's own binding reflection.
-DispatchError
-    The GPU aborted the command buffer.
+Pass buffers in binding order. A (buffer, offset) pair starts at the
+given byte offset within that view. Inline scalars follow the buffers.
+Each threadgroup_memory entry gives the byte count for one scratch slot.
+
+Invalid bindings raise ValueError. GPU execution failures raise DispatchError.
 )doc");
 
     nb::class_<PyPlan>(m, "Plan")
@@ -927,26 +806,17 @@ DispatchError
         // A full command queue blocks until a slot frees, so not with the GIL held.
         .def(nb::init<bool>(), "concurrent"_a = false, nb::call_guard<nb::gil_scoped_release>(),
              R"doc(
-Encode several launches into one command buffer.
+Encode commands into one Metal command buffer.
 
-Parameters
-----------
-concurrent : bool, optional
-    Lets independent launches overlap on the GPU; ordering then only
-    exists across barrier(). Defaults to False (serial).
+Commands execute in order by default. With concurrent=True, separate
+dependent launches with barrier(). A successful context manager exit
+waits for completion. An exception discards unsubmitted work.
 )doc")
         .def("add", &PyBatch::add, nb::sig(kAddSignature), "kernel"_a, "grid"_a,
              "threadgroup"_a = nb::none(), "buffers"_a = std::vector<BufferArg>(),
              "scalars"_a = std::vector<HostArray>(), "threadgroup_memory"_a = std::vector<size_t>(),
              "indirect_offset"_a = 0,
-             R"doc(
-Encode one launch into this batch. Same parameters as run().
-
-Raises
-------
-DispatchError
-    This batch has already been committed.
-)doc")
+             "Encode a launch with the same arguments as run(). Submit the batch separately.")
         .def("copy", &PyBatch::copy, "src"_a, "dst"_a, "size"_a = nb::none(), "src_offset"_a = 0,
              "dst_offset"_a = 0,
              "Copy bytes, defaulting to the remainder of src. Overlap is invalid.")
@@ -955,19 +825,11 @@ DispatchError
         .def("add_plan", &PyBatch::add_plan, "plan"_a,
              "Encode the plan in order. The first replay seals the plan.")
         .def("barrier", &PyBatch::barrier,
-             "Order buffer writes across a concurrent batch. Meaningless on a "
-             "serial (default) batch.")
+             "Make earlier writes visible to later launches in a concurrent batch.")
         .def("done", &PyBatch::done, "Poll for GPU completion without submitting.")
         .def("commit", &PyBatch::commit, "Close encoding and submit without blocking.")
         .def("wait", &PyBatch::wait,
-             R"doc(
-Commit if needed, then block until the GPU is done.
-
-Raises
-------
-DispatchError
-    The command buffer faulted.
-)doc")
+             "Submit any pending commands and wait. GPU failures raise DispatchError.")
         .def_prop_ro("metrics", &PyBatch::metrics,
                      "Dispatch counts, blit bytes and GPU timestamps in seconds after waiting.")
         .def_prop_ro("gpu_time", &PyBatch::gpu_time,
@@ -987,6 +849,5 @@ DispatchError
             nb::arg("exc_type").none(), nb::arg("exc_value").none(), nb::arg("traceback").none(),
             nb::sig("def __exit__(self, exc_type: type[BaseException] | None, exc_value: "
                     "BaseException | None, traceback: types.TracebackType | None) -> None"),
-            "Waits on the batch if the body didn't raise; otherwise discards it "
-            "without committing.");
+            "Wait on success or discard uncommitted commands on error.");
 }
