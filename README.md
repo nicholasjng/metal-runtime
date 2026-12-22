@@ -353,3 +353,14 @@ argument order, count, buffer dtype and alignment, and scalar dtype and
 width. Read-only declarations must agree with reflection for used slots.
 Write and read-write labels describe caller intent. The runtime cannot
 infer indexing safety, alias freedom or the shader's full type contract.
+
+### Submission profiles
+
+Use `with mr.profile() as prof:` around `batch.submit()`, `bound.run()`
+or `bound.submit()`. Normal exit waits for recorded submissions. Inspect
+`prof.summary()` for host commit and wait seconds, summed device seconds,
+dispatch count and blit byte count. Encoding time covers bound program
+replay only. Plain `mr.run` and direct `batch.commit()` are outside the
+scope of this profiler. `prof.export_chrome_trace("trace.json")` writes
+host and GPU intervals at batch granularity. Release profiles when done
+to free retained command buffers.

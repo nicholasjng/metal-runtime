@@ -1686,3 +1686,23 @@ def test_kernel_signature_checks_replay_arguments():
         )
     with pytest.raises(ValueError, match="signature"):
         mr.Kernel(_ADD_ONE_SOURCE, "add_one", signature=[mr.Read("float32")])
+
+
+def test_profile_submissions(tmp_path):
+    import json
+
+    b = mr.Buffer.zeros([4])
+    p = mr.Program()
+    p.add(mr.Kernel(_ADD_ONE_SOURCE, "add_one"), 4, [p.input("x")])
+    bound = p.compile().bind(x=b)
+    with mr.profile() as prof:
+        batch = mr.Batch()
+        batch.fill(b)
+        batch.submit()
+        bound.run()
+    totals = prof.summary()
+    assert totals["launches"] == 1 and totals["blit_bytes"] == 16
+    assert totals["gpu"] >= 0 and totals["batches"] == 2
+    trace = tmp_path / "trace.json"
+    prof.export_chrome_trace(trace)
+    assert json.loads(trace.read_text())["traceEvents"]

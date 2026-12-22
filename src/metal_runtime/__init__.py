@@ -27,6 +27,7 @@ from metal_runtime._core import (
     tune_threadgroup,
 )
 from metal_runtime.events import Batch, Event
+from metal_runtime.profiling import Profile, profile
 from metal_runtime.program import BoundProgram, Executable, Program, Slot
 from metal_runtime.source import (
     DEFAULT_INCLUDES,
@@ -56,6 +57,7 @@ __all__ = [
     "MetalError",
     "PipelineBuildError",
     "Plan",
+    "Profile",
     "Program",
     "Read",
     "ReadWrite",
@@ -68,6 +70,7 @@ __all__ = [
     "device_info",
     "is_capturing",
     "library_cache_size",
+    "profile",
     "run",
     "set_library_cache_limit",
     "start_capture",

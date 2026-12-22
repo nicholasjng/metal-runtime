@@ -164,7 +164,13 @@ class BoundProgram:
 
     def submit(self) -> Event:
         batch = Batch()
-        batch.add_plan(self.plan)
+        from metal_runtime.profiling import active
+
+        monitor = active.get()
+        if monitor is None:
+            batch.add_plan(self.plan)
+        else:
+            return monitor.replay(batch, self.plan)
         return batch.submit()
 
     def run(self) -> dict[str, Buffer]:

@@ -124,6 +124,14 @@ class MR_API CommandBatch {
     // Commits if needed, then blocks until done. Throws DispatchError on a
     // faulted command buffer. Every caller blocks, however many times.
     void wait();
+    struct Metrics {
+        size_t launches = 0, blit_bytes = 0;
+        double gpu_start = 0, gpu_end = 0;
+    };
+    Metrics metrics() const {
+        std::lock_guard lock(state_mutex_);
+        return metrics_;
+    }
 
     // Drops an uncommitted command buffer now, freeing its queue slot; later
     // add/commit/wait throw. A no-op once committed.
@@ -165,6 +173,7 @@ class MR_API CommandBatch {
     bool discarded_ = false;
     bool non_uniform_ = false;
     size_t max_threadgroup_memory_ = 0;
+    Metrics metrics_;
     std::optional<double> gpu_time_;
 };
 

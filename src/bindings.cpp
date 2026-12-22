@@ -538,6 +538,15 @@ class PyBatch {
     // A `with` target or traceback can keep the batch alive long after the body raised.
     void discard() { batch_.discard(); }
 
+    nb::dict metrics() const {
+        const auto m = batch_.metrics();
+        nb::dict out;
+        out["launches"] = m.launches;
+        out["blit_bytes"] = m.blit_bytes;
+        out["gpu_start"] = m.gpu_start;
+        out["gpu_end"] = m.gpu_end;
+        return out;
+    }
     std::optional<double> gpu_time() const { return batch_.gpu_time(); }
 
    private:
@@ -959,6 +968,8 @@ Raises
 DispatchError
     The command buffer faulted.
 )doc")
+        .def_prop_ro("metrics", &PyBatch::metrics,
+                     "Dispatch counts, blit bytes and GPU timestamps in seconds after waiting.")
         .def_prop_ro("gpu_time", &PyBatch::gpu_time,
                      "Device-side execution seconds for the whole batch, set by wait().")
         .def(

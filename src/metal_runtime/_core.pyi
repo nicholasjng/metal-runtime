@@ -433,6 +433,12 @@ class Batch:
         """
 
     @property
+    def metrics(self) -> dict:
+        """
+        Dispatch counts, blit bytes and GPU timestamps in seconds after waiting.
+        """
+
+    @property
     def gpu_time(self) -> float | None:
         """Device-side execution seconds for the whole batch, set by wait()."""
 

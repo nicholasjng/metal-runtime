@@ -284,6 +284,7 @@ void CommandBatch::copy(const Buffer& src, size_t from, Buffer& dst, size_t to, 
     blit();
     pin(src);
     pin(dst);
+    metrics_.blit_bytes += bytes;
     blit_->copyFromBuffer(src.handle(), from, dst.handle(), to, bytes);
 }
 
@@ -295,6 +296,7 @@ void CommandBatch::fill(Buffer& dst, size_t offset, size_t bytes, uint8_t value)
     if (!bytes) return;
     blit();
     pin(dst);
+    metrics_.blit_bytes += bytes;
     blit_->fillBuffer(dst.handle(), NS::Range::Make(dst.offset() + offset, bytes), value);
 }
 
@@ -318,6 +320,7 @@ void CommandBatch::add(const Launch& launch) {
 
 void CommandBatch::encode_locked(const Launch& launch) {
     compute();
+    ++metrics_.launches;
     if (pipeline_ != launch.pipeline->handle()) {
         pipeline_ = launch.pipeline->handle();
         encoder_->setComputePipelineState(pipeline_);
@@ -451,7 +454,9 @@ void CommandBatch::wait() {
 
     std::lock_guard<std::mutex> lock(state_mutex_);
     if (!gpu_time_) {
-        gpu_time_ = command_buffer_->GPUEndTime() - command_buffer_->GPUStartTime();
+        metrics_.gpu_start = command_buffer_->GPUStartTime();
+        metrics_.gpu_end = command_buffer_->GPUEndTime();
+        gpu_time_ = metrics_.gpu_end - metrics_.gpu_start;
     }
 
     if (command_buffer_->status() == MTL::CommandBufferStatusError) {
